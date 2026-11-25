@@ -340,7 +340,7 @@ class DiscoveryRunner:
         if len(set(resolved)) < 1:
             raise RunFailure(
                 "insufficient_resolved_seeds",
-                "At least one year-eligible seed paper must resolve.",
+                f"To run this program, the seed must be between {config['min_year']} and {config['max_year']}."
             )
         checkpoint.update({
             "seed_order": list(dict.fromkeys(resolved)),

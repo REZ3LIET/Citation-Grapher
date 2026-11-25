@@ -90,6 +90,15 @@ export function StudyConfiguration({ onCreated }: Props) {
         <div><span>02</span><p><strong>Transparent coverage</strong>Every provider limit and incomplete frontier stays visible.</p></div>
         <div><span>03</span><p><strong>Reproducible</strong>Export canonical papers, citations, provenance, and run metadata.</p></div>
       </div>
+            <div className="how-to">
+        <h3>How to use it</h3>
+        <ol>
+          <li><strong>Add seed papers.</strong> Paste one or more DOIs, arXiv links or OpenAlex IDs, one per line, or switch to <em>Search by topic</em> and pick papers from the results.</li>
+          <li><strong>Set guiding topics and years.</strong> Topics only tag the results; they don't limit the search. Seeds published outside the year range are skipped.</li>
+          <li><strong>Begin discovery.</strong> Start with level 1. You can run deeper levels later from the Discovery page.</li>
+          <li><strong>Explore and export.</strong> Click papers in the graph or list, filter with topic logic, then download CSV, JSON or GraphML.</li>
+        </ol>
+      </div>
     </section>
     <section className="form-panel surface">
       <div><p className="step-label">Study configuration</p><h2>Define your starting point</h2></div>

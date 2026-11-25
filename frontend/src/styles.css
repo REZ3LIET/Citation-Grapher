@@ -94,3 +94,8 @@ textarea:focus, input:focus, select:focus { border-color: var(--green); box-shad
 .seed-count { color: var(--green); font-weight: 600; font-size: .72rem; }
 .nav-steps button { position: relative; }
 .nav-steps button[data-hint]:hover::after { content: attr(data-hint); position: absolute; top: calc(100% + 6px); right: 0; white-space: nowrap; background: var(--paper); color: var(--ink); border: 1px solid var(--line); padding: .45rem .6rem; font-size: .72rem; text-transform: none; letter-spacing: normal; box-shadow: 0 8px 24px #0000002e; z-index: 30; }
+.how-to { margin-top: 2.2rem; }
+.how-to h3 { font-family: 'Newsreader', serif; font-size: 1.35rem; font-weight: 500; margin: 0 0 .8rem; }
+.how-to ol { margin: 0; padding-left: 1.2rem; color: #637068; font-size: .9rem; line-height: 1.5; }
+.how-to li { margin-bottom: .6rem; }
+.how-to strong { color: var(--ink); }

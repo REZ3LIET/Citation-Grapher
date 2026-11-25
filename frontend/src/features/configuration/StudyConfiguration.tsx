@@ -5,6 +5,13 @@ import type { RunSummary, TopicSearchResponse } from '../../types'
 
 type Props = { onCreated: (run: RunSummary) => void }
 
+// Split pasted seeds on new lines, commas, semicolons or spaces.
+// Links and IDs never contain spaces, so a space always means "next seed".
+// "doi: 10.x/..." is joined first so the space after "doi:" is kept together.
+export function parseSeeds(text: string): string[] {
+  const joined = text.replace(/\b(doi|arxiv):\s+/gi, '$1:')
+  return [...new Set(joined.split(/[\s,;]+/).map((value) => value.trim()).filter(Boolean))]
+}
 export function StudyConfiguration({ onCreated }: Props) {
   const [mode, setMode] = useState<'seeds' | 'topic'>('seeds')
   const [seeds, setSeeds] = useState('')
@@ -27,7 +34,7 @@ export function StudyConfiguration({ onCreated }: Props) {
     setSubmitting(true)
     try {
       const seedList = mode === 'seeds'
-        ? seeds.split(/\n|,/).map((value) => value.trim()).filter(Boolean)
+                ? parseSeeds(seeds)
         : (topicResults?.papers ?? []).filter((paper) => selectedResults.includes(paper.id)).map((paper) => paper.openalex_id ? `https://openalex.org/${paper.openalex_id}` : paper.doi ? `https://doi.org/${paper.doi}` : paper.id)
       if (!seedList.length) throw new Error('Select at least one paper to use as a seed')
       const topicList = topics.split(/\n|,/).map((value) => value.trim()).filter(Boolean)
@@ -92,6 +99,7 @@ export function StudyConfiguration({ onCreated }: Props) {
           <label>Seed papers <span>one or more</span>
             <textarea value={seeds} onChange={(e) => setSeeds(e.target.value)} rows={5}
               placeholder={'One DOI, OpenAlex ID, arXiv ID, or URL per line\n10.1038/s41586-023-...\nhttps://arxiv.org/abs/...'} required />
+                          {seeds.trim() && <small className="seed-count">{parseSeeds(seeds).length} seed {parseSeeds(seeds).length === 1 ? 'paper' : 'papers'} detected</small>}
           </label>
           <label className="pdf-seed">Or add a paper PDF <span>processed by local GROBID</span>
             <input type="file" accept="application/pdf,.pdf" onChange={(event) => addPdf(event.target.files?.[0])} />

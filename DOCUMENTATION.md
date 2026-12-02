@@ -130,6 +130,13 @@ General full-PDF bibliography traversal is not wired into the main discovery
 runner; arXiv HTML bibliography extraction is the implemented backward
 fallback.
 
+This is the only feature that uses GROBID, and it is optional: seeds can always
+be entered by DOI, OpenAlex ID, arXiv ID, or URL, or chosen through topic
+search. If GROBID is not running, only this upload fails (HTTP 503, "Local PDF
+metadata extraction is unavailable"); every other workflow is unaffected.
+Removing the option and the GROBID dependency is planned (see `TODO.md`, "Next
+up").
+
 ## 4. Provider strategy
 
 ### 4.1 OpenAlex
@@ -181,9 +188,18 @@ OpenAlex forward result. It is a fallback, not a complete multi-provider union.
 
 ### 4.5 GROBID
 
-GROBID is optional and local. It is currently exposed for PDF seed
-identification. It is available through the Docker Compose `pdf` profile or a
-separately running service at the configured URL.
+GROBID (GeneRation Of BIbliographic Data) is an open-source machine-learning
+service that parses scholarly PDFs into structured metadata (title, authors,
+DOI, year) and reference lists, returned as TEI XML. It runs as a separate Java
+service and needs roughly 4 GB of memory.
+
+GROBID is optional and local. Its only consumer is PDF seed identification
+(`POST /api/seed-pdfs/identify`, section 3.4); citation discovery never calls
+it. `providers/grobid.py` also contains `extract_pdf_references`, which is not
+called anywhere. GROBID is available through the Docker Compose `pdf` profile
+or a separately running service at the configured URL; plain
+`docker compose up` does not start it. It is not required for local use or for
+a hosted deployment.
 
 ### 4.6 Providers deliberately not integrated
 
@@ -731,6 +747,9 @@ Open:
 The embeddings extra is optional. Without it, discovery still runs with the
 deterministic fallback and reports that fallback in coverage warnings.
 
+`graphify-out/` (a generated code/documentation knowledge graph) is ignored by
+git; regenerate it locally when needed.
+
 ## 18. Docker usage
 
 Docker is not required when development already occurs inside a suitable
@@ -821,6 +840,67 @@ Without a backend, GitHub Pages can only provide a redesigned browser-only mode
 for static/imported data; that mode is not currently implemented as a standalone
 deployment.
 
+### What the backend needs from a host
+
+The backend is not a stateless request handler, which rules out most
+serverless platforms:
+
+- **Background work after the response.** `DiscoveryRunner` runs discovery in an
+  in-process single-thread `ThreadPoolExecutor` that keeps working long after
+  `POST /api/runs` returns, for up to the run-wide provider-request budget with
+  retries and backoff.
+- **Local persistent state.** Checkpoints live in SQLite and exports in
+  `data/runs/`. Both must survive restarts, and SQLite must not be shared by
+  more than one instance.
+- **One worker.** The design assumes a single backend instance;
+  `resume_interrupted()` reclaims leases and resumes active runs on startup,
+  which makes restarts safe but does not coordinate multiple instances.
+- **Memory.** The optional `embeddings` extra (Sentence Transformers, which
+  pulls in PyTorch) needs about 2 GB and lengthens cold starts. Without it the
+  deterministic fallback annotator is used and reported as a warning.
+
+The backend therefore needs a long-lived process with a persistent disk. The
+existing `backend/Dockerfile` is suitable as-is for container hosts.
+
+### Static frontend hosts (Vercel, GitHub Pages, Firebase Hosting)
+
+The compiled frontend can be hosted on any static host. Replace the Vite dev
+proxy (`/api` → `localhost:8000`) with a host rewrite or proxy that forwards
+`/api/*` to the backend, and set `CITATION_GRAPHER_CORS_ORIGINS` on the backend
+to the frontend origin.
+
+**Vercel cannot host the backend without a re-architecture.** Vercel Python
+functions are frozen or terminated after responding and have a maximum
+duration, so the discovery thread would die mid-run; they have only ephemeral,
+per-instance `/tmp` storage, so SQLite and `data/runs/` would not persist; the
+`embeddings` extra exceeds the function size limit; and GROBID cannot run
+there. A Vercel-only deployment would require PostgreSQL instead of SQLite,
+blob storage instead of `data/runs/`, discovery split into short resumable steps
+driven by a queue or workflow engine, and an external embedding service or no
+embeddings.
+
+### Google Cloud Platform
+
+The backend can run on GCP as a Docker container.
+
+- **Compute Engine VM (recommended).** Run the existing Docker Compose setup on a
+  small VM (e.g. e2-medium) with the data volume on its persistent disk. No code
+  changes are needed. Add HTTPS with a reverse proxy (e.g. Caddy) or a GCP load
+  balancer. Use a larger machine (e.g. e2-standard-2) only if GROBID is also
+  run.
+- **Cloud Run (managed, with conditions).** Requires always-allocated CPU
+  (`--no-cpu-throttling`) so the discovery thread is not throttled after the
+  response; exactly one instance (`--min-instances=1 --max-instances=1`); and
+  moving persistence off the ephemeral container disk, preferably to Cloud SQL
+  for PostgreSQL (the SQLite pragma setup in `core/database.py` must then be
+  guarded) plus Cloud Storage for run exports. SQLite on a Cloud Storage FUSE
+  mount is unsafe because of locking and WAL behavior. With these settings the
+  cost is similar to a small VM, plus the migration work.
+
+The frontend nginx container (`frontend/Dockerfile`) can run on the same VM, or
+the static build can be served from Vercel or Firebase Hosting pointing `/api`
+at the backend. GROBID is not needed for a hosted deployment (section 4.5).
+
 ### Free-tier constraints
 
 Free backend hosts may sleep, erase ephemeral disks, limit memory/CPU, or
@@ -874,7 +954,10 @@ the production build.
 - The local hash embedding fallback is less semantically capable than the
   configured Sentence Transformer.
 - GROBID-backed general bibliography expansion is not integrated into the main
-  runner.
+  runner. GROBID is used only for optional PDF seed identification, which is
+  planned for removal.
+- The backend requires a single long-lived instance with a persistent disk; it
+  cannot run on serverless platforms such as Vercel (section 20).
 - No Google Scholar or automated ADS adapter is implemented.
 - No authentication, user ownership, sharing, or multi-user isolation exists.
 - No provider cache or downloadable offline scholarly index exists.

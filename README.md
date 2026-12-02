@@ -122,6 +122,15 @@ docker compose --profile pdf up --build
 Run data is held in the `citation-data` volume. Discovery resumes from the last
 committed checkpoint after restarting the backend container.
 
+## Hosting
+
+The frontend is static and can be hosted anywhere (Vercel, GitHub Pages,
+Firebase Hosting). The backend runs discovery in a background thread and keeps
+state in SQLite, so it needs one long-lived container with a persistent disk,
+such as a Google Compute Engine VM running Docker Compose. Serverless hosts such
+as Vercel do not fit, and GROBID is not required. See
+[Deployment notes](DOCUMENTATION.md#20-deployment-notes).
+
 ## Verification
 
 ```bash

@@ -145,6 +145,13 @@ class DiscoveryRunner:
         session.commit()  # request budget is durable before network activity
 
     @staticmethod
+    def _set_level_progress(run: RunRecord, level: int, done: int, total: int) -> None:
+        """Record how many lookups of the current level are done, for the time estimate."""
+        counters = loads(run.counters_json, {})
+        counters["level_progress"] = {"level": level, "done": done, "total": total}
+        run.counters_json = dumps(counters)
+
+    @staticmethod
     def _add_warning(run: RunRecord, code: str, message: str, **details) -> None:
         warnings = loads(run.warnings_json, [])
         warnings.append({"code": code, "message": message, **details})
@@ -428,6 +435,8 @@ class DiscoveryRunner:
                 checkpoint.get("parent_index", 0) * len(legacy_directions)
                 + checkpoint.get("direction_index", 0)
             )
+        self._set_level_progress(run, checkpoint["depth"] + 1, start_operation, len(operations))
+        session.commit()
         for operation_index in range(start_operation, len(operations)):
             pi, direction = operations[operation_index]
             if run.stop_requested:
@@ -543,6 +552,7 @@ class DiscoveryRunner:
                 self._publish_seed_diagnostics(run, checkpoint.get("seed_results", []))
             checkpoint["candidates"] = {key: value.to_checkpoint() for key, value in candidates.items()}
             checkpoint["operation_index"] = operation_index + 1
+            self._set_level_progress(run, checkpoint["depth"] + 1, operation_index + 1, len(operations))
             run.checkpoint_json = dumps(checkpoint)
             session.commit()
             if checkpoint.get("force_finalize"):

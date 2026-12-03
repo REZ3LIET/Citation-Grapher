@@ -99,3 +99,5 @@ textarea:focus, input:focus, select:focus { border-color: var(--green); box-shad
 .how-to ol { margin: 0; padding-left: 1.2rem; color: #637068; font-size: .9rem; line-height: 1.5; }
 .how-to li { margin-bottom: .6rem; }
 .how-to strong { color: var(--ink); }
+.run-controls { display: flex; justify-content: space-between; align-items: center; gap: 1rem; margin-top: 1.5rem; padding: 1rem 1.2rem; border: 1px solid var(--line); background: var(--paper); }
+.run-controls .eta { margin: 0; color: #52635e; font-size: .9rem; }

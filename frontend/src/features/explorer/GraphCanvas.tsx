@@ -59,7 +59,7 @@ export function GraphCanvas({ papers, citations, selected, onSelect }: Props) {
     cy.on('mouseout', 'node', (event) => event.target.removeClass('hovered'))
     instance.current = cy
     return () => cy.destroy()
- o }, [papers, citations, layoutMode])
+  }, [papers, citations, layoutMode])
   useEffect(() => {
     const cy = instance.current
     if (!cy) return

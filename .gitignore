@@ -16,3 +16,6 @@ data/runs/*
 .env*
 !.env.example
 
+
+# graphify knowledge-graph output (regenerate with /graphify)
+graphify-out/

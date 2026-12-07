@@ -27,6 +27,21 @@ Items here must not be presented as available v1 behavior.
   validated on the config page. See `CHANGELOG.md` Steps 2–5.
 - [x] Sync `IMPLEMENTATION_PLAN.md`: a header note marks the "topics never prune"
   policy and GROBID as superseded.
+- [ ] Simplify the UI into two search-engine-style pages. This reorganizes the
+  existing inputs; no input's behavior changes.
+  - **Page 1, search:** a centered query box, like a web search engine's start
+    page. The query accepts only seed IDs and URLs (DOI, OpenAlex, arXiv, ACL
+    Anthology), and the user supplies every seed. The other existing inputs sit
+    with the query box: keyword filter (with its live check and plain-English
+    explanation), year range, direction, and levels. CSV import stays available
+    from this page.
+  - **Page 2, results:** the query and its inputs are in a top bar. The center
+    shows the run's progress while discovery runs (stop, warnings, the
+    500-paper continue prompt), then the final results (explorer and exports)
+    in the same place. Editing the top bar and submitting starts a new run.
+  - The "Search by topic" seed-selection mode is removed, because seeds come
+    only from the query box. This replaces the current four-screen flow:
+    configuration, topic-search seed picking, Discovery page, Explorer.
 
 ## Scale beyond the local MVP
 

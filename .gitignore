@@ -1,6 +1,8 @@
 __pycache__/
 *.py[cod]
 *.egg-info/
+# setuptools output from non-editable `pip install .`
+build/
 .pytest_cache/
 .coverage
 .venv/

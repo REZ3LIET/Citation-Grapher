@@ -141,8 +141,8 @@ export function topicMeetsThreshold(paper: Paper, topic: string, threshold: numb
   const scoreEntry = Object.entries(paper.relevance_scores).find(([name]) => normalized(name) === wanted)
   if (scoreEntry) return threshold === 0 ? scoreEntry[1] > 0 : scoreEntry[1] >= threshold
 
-  // Literal matching keeps aliases useful even when they were not included in
-  // the original embedding topics. It does not fabricate a similarity score.
+  // Literal matching keeps aliases useful even when they were not among the
+  // run's keyword-filter terms. It does not fabricate a score.
   const text = normalized([paper.title, paper.abstract ?? '', ...paper.topics].join(' '))
   return !!wanted && (` ${text} `).includes(` ${wanted} `)
 }

@@ -21,7 +21,7 @@ export function Explorer({ data }: Props) {
   const [selectedTopics, setSelectedTopics] = useState<string[]>([])
   const [topicMatchMode, setTopicMatchMode] = useState<TopicMatchMode>('any')
   const [graphTopicMode, setGraphTopicMode] = useState<'highlight' | 'hide'>('highlight')
-  const [minRelevance, setMinRelevance] = useState(0)
+  const [hideUnchecked, setHideUnchecked] = useState(false)
   const [role, setRole] = useState('all')
   const [citationMetric, setCitationMetric] = useState<'provider' | 'internal'>('provider')
   const [minCitations, setMinCitations] = useState(0)
@@ -32,6 +32,7 @@ export function Explorer({ data }: Props) {
   const [exportingSubset, setExportingSubset] = useState(false)
   const [subsetExportError, setSubsetExportError] = useState<string | null>(null)
   const topics = useMemo(() => [...new Set(data.papers.flatMap((paper) => Object.keys(paper.relevance_scores)))], [data])
+  const uncheckedCount = useMemo(() => data.papers.filter((paper) => paper.classification_status === 'unchecked').length, [data])
   // The typed expression is parsed alone so its error message refers to what the user typed;
   // evaluation uses the typed expression AND the chip selection together.
   const parsedTopics = useMemo(() => parseTopicExpression(topicExpression), [topicExpression])
@@ -67,10 +68,11 @@ export function Explorer({ data }: Props) {
     return paper.year >= minYear && paper.year <= maxYear && haystack.includes(query.toLowerCase())
       && (role === 'all' || (role === 'seed') === paper.is_seed)
       && citationCount >= minCitations && (!distanceIds || distanceIds.has(paper.id))
-  }), [data, minYear, maxYear, query, role, citationMetric, minCitations, distanceIds])
+      && (!hideUnchecked || paper.classification_status !== 'unchecked')
+  }), [data, minYear, maxYear, query, role, citationMetric, minCitations, distanceIds, hideUnchecked])
   const papers = useMemo(() => nonTopicPapers.filter((paper) =>
-    !topicFilterActive || (!!parsedCombined.ast && evaluateTopicExpression(paper, parsedCombined.ast, minRelevance)),
-  ).sort((a, b) => b.year - a.year || (Math.max(...activeTopics.map((topic) => Object.entries(b.relevance_scores).find(([name]) => name.toLowerCase() === topic.toLowerCase())?.[1] ?? 0), 0) - Math.max(...activeTopics.map((topic) => Object.entries(a.relevance_scores).find(([name]) => name.toLowerCase() === topic.toLowerCase())?.[1] ?? 0), 0)) || a.title.localeCompare(b.title)), [nonTopicPapers, topicFilterActive, parsedCombined, activeTopics, minRelevance])
+    !topicFilterActive || (!!parsedCombined.ast && evaluateTopicExpression(paper, parsedCombined.ast, 0)),
+  ).sort((a, b) => b.year - a.year || (Math.max(...activeTopics.map((topic) => Object.entries(b.relevance_scores).find(([name]) => name.toLowerCase() === topic.toLowerCase())?.[1] ?? 0), 0) - Math.max(...activeTopics.map((topic) => Object.entries(a.relevance_scores).find(([name]) => name.toLowerCase() === topic.toLowerCase())?.[1] ?? 0), 0)) || a.title.localeCompare(b.title)), [nonTopicPapers, topicFilterActive, parsedCombined, activeTopics])
   const highlightTopics = topicFilterActive && graphTopicMode === 'highlight'
   const graphPapers = highlightTopics ? nonTopicPapers : papers
   const topicMatchIds = useMemo(
@@ -98,7 +100,7 @@ export function Explorer({ data }: Props) {
     setSelectedTopics([])
     setTopicMatchMode('any')
     setGraphTopicMode('highlight')
-    setMinRelevance(0)
+    setHideUnchecked(false)
     setRole('all')
     setCitationMetric('provider')
     setMinCitations(0)
@@ -116,7 +118,7 @@ export function Explorer({ data }: Props) {
         filter_expression: combinedTopicExpression || null,
         filters: {
           query, min_year: minYear, max_year: maxYear, role,
-          minimum_relevance: minRelevance, citation_metric: citationMetric,
+          hide_unchecked: hideUnchecked, citation_metric: citationMetric,
           minimum_citations: minCitations, distance,
           selected_topics: selectedTopics, topic_match: topicMatchMode,
         },
@@ -139,14 +141,14 @@ export function Explorer({ data }: Props) {
     </header>
     <section className="filter-bar"><Filter size={17} /><label className="search-field"><Search size={16} /><input aria-label="Search papers" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Title, author, DOI, or ID" /></label>
       <label>Years <input aria-label="Minimum year" type="number" value={minYear} onChange={(e) => setMinYear(+e.target.value)} />–<input aria-label="Maximum year" type="number" value={maxYear} onChange={(e) => setMaxYear(+e.target.value)} /></label>
-      {!!activeTopics.length && <label>Relevance <input type="range" min="0" max="1" step="0.05" value={minRelevance} onChange={(e) => setMinRelevance(+e.target.value)} /><span>{Math.round(minRelevance * 100)}%</span></label>}
+      {!!uncheckedCount && <label className="unchecked-toggle"><input type="checkbox" checked={hideUnchecked} onChange={(e) => setHideUnchecked(e.target.checked)} /> Hide unchecked ({uncheckedCount})</label>}
       <label>Role <select value={role} onChange={(e) => setRole(e.target.value)}><option value="all">All papers</option><option value="seed">Seeds</option><option value="discovered">Discovered</option></select></label>
       <label>Citations <select value={citationMetric} onChange={(e) => setCitationMetric(e.target.value as 'provider' | 'internal')}><option value="provider">Provider</option><option value="internal">Internal incoming</option></select><input aria-label="Minimum citation count" type="number" min="0" value={minCitations} onChange={(e) => setMinCitations(+e.target.value)} /></label>
       <label>Distance <select value={distance} onChange={(e) => setDistance(+e.target.value)}><option value={0}>All</option><option value={1}>1 hop</option><option value={2}>2 hops</option><option value={3}>3 hops</option></select></label>
     </section>
-    <section className={`boolean-filter ${parsedTopics.error ? 'invalid' : ''}`}><div><strong>Topic logic</strong><span>Type topic names with AND, OR, and parentheses.</span></div><input aria-label="Boolean topic expression" aria-invalid={!!parsedTopics.error} value={topicExpression} onChange={(event) => setTopicExpression(event.target.value)} placeholder="(LLMs OR Large language models) AND unlearning AND (causal OR counterfactual)" />{parsedTopics.error ? <small role="alert">{parsedTopics.error}</small> : <small>{topicFilterActive ? `${papers.length} matching papers` : `Available scored topics: ${topics.join(', ') || 'none'}`}</small>}</section>
+    <section className={`boolean-filter ${parsedTopics.error ? 'invalid' : ''}`}><div><strong>Keyword logic</strong><span>Combine the run's keywords with AND, OR, and parentheses.</span></div><input aria-label="Boolean topic expression" aria-invalid={!!parsedTopics.error} value={topicExpression} onChange={(event) => setTopicExpression(event.target.value)} placeholder="(LLMs OR Large language models) AND unlearning AND (causal OR counterfactual)" />{parsedTopics.error ? <small role="alert">{parsedTopics.error}</small> : <small>{topicFilterActive ? `${papers.length} matching papers` : `Run keywords: ${topics.join(', ') || 'none'}`}</small>}</section>
     {!!topics.length && <section className="topic-chips" aria-label="Topic filter">
-      <strong>Topics</strong>
+      <strong>Keywords</strong>
       <div className="chip-list">{topics.map((topic) => <button key={topic} type="button" aria-pressed={selectedTopics.includes(topic)} className={selectedTopics.includes(topic) ? 'active' : ''} onClick={() => toggleTopic(topic)}>{topic}</button>)}</div>
       <label>Match <select aria-label="Topic match mode" value={topicMatchMode} onChange={(e) => setTopicMatchMode(e.target.value as TopicMatchMode)}><option value="any">Any selected</option><option value="all">All selected</option></select></label>
       <div className="segmented" role="group" aria-label="Graph topic display"><span>Graph</span>
@@ -157,9 +159,9 @@ export function Explorer({ data }: Props) {
     {subsetExportError && <div className="error">{subsetExportError}</div>}
     {data.run.phase === 'completed_partial' && <div className="partial-banner">Partial run · {data.run.outcome?.replaceAll('_', ' ')}. Coverage details remain available in the export report.</div>}
     <div className={`explorer-layout ${view}`}>
-      <DiscoveredPapers papers={papers} selected={selected} onSelect={selectPaper} minRelevance={minRelevance} />
+      <DiscoveredPapers papers={papers} selected={selected} onSelect={selectPaper} />
       {view === 'split' && <section className="graph-panel"><GraphCanvas papers={graphPapers} citations={data.citations} selected={selected} onSelect={selectPaper} topicMatches={topicMatchIds} />
-        <div className="legend"><span><i className="seed-dot" /> Seed</span><span><i /> Discovered</span>{topicMatchIds && <span><i className="topic-dot" /> Topic match ({topicMatchIds.size})</span>}<small>Arrows point from citing to cited paper</small></div></section>}
+        <div className="legend"><span><i className="seed-dot" /> Seed</span><span><i /> Discovered</span>{topicMatchIds && <span><i className="topic-dot" /> Keyword match ({topicMatchIds.size})</span>}<small>Arrows point from citing to cited paper</small></div></section>}
       {selectedPaper && <PaperDetail paper={selectedPaper} edges={data.citations} papers={data.papers} onSelect={selectPaper} />}
     </div>
   </main>
@@ -171,8 +173,24 @@ function PaperDetail({ paper, edges, papers, onSelect }: { paper: Paper; edges: 
   return <aside className="paper-detail"><div className="detail-kicker"><span>{paper.year}</span>{paper.is_seed ? 'Seed paper' : `Discovered at depth ${paper.depth}`}</div><h2>{paper.title}</h2><p className="authors">{paper.authors.join(', ')}</p>
     <p className="venue">{paper.venue || 'Venue unavailable'}</p>{paper.url && <a href={paper.url} target="_blank" rel="noreferrer">Open publication <ExternalLink size={14} /></a>}
     {paper.abstract && <div className="detail-section"><h3>Abstract</h3><p>{paper.abstract}</p></div>}
-    <div className="detail-section"><h3>Topic relevance</h3><div className="score-list">{Object.entries(paper.relevance_scores).sort((a,b) => b[1]-a[1]).map(([name, score]) => <div key={name}><span>{name}</span><div><i style={{ width: `${Math.max(0, score) * 100}%` }} /></div><b>{score.toFixed(2)}</b></div>)}</div></div>
+    <KeywordDetail paper={paper} />
     <div className="detail-section"><h3>Connections in this graph</h3>{linked.map((edge, index) => { const id = edge.source === paper.id ? edge.target : edge.source; const target = byId.get(id); return <button className="linked-paper" key={`${id}-${index}`} onClick={() => onSelect(id)}><span>{edge.source === paper.id ? 'Cites' : 'Cited by'}</span>{target?.title ?? id}</button> })}</div>
   </aside>
 }
 
+const STATUS_NOTE: Record<string, string> = {
+  matched: 'Title or abstract matches the keyword filter.',
+  unchecked: 'No abstract (or too short) to check against the keyword filter; kept unchecked.',
+  seed: 'Seed paper; always kept regardless of the keyword filter.',
+  unfiltered: 'This run had no keyword filter.',
+}
+
+function KeywordDetail({ paper }: { paper: Paper }) {
+  const terms = Object.entries(paper.relevance_scores)
+  const matched = terms.filter(([, score]) => score > 0).map(([term]) => term)
+  const missing = terms.filter(([, score]) => score <= 0).map(([term]) => term)
+  return <div className="detail-section"><h3>Matched keywords</h3>
+    {STATUS_NOTE[paper.classification_status] && <p className="keyword-status">{STATUS_NOTE[paper.classification_status]}</p>}
+    {!!terms.length && <div className="keyword-terms">{matched.map((term) => <span key={term} className="hit">{term}</span>)}{missing.map((term) => <span key={term} className="miss">{term}</span>)}</div>}
+  </div>
+}

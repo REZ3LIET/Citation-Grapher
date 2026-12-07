@@ -55,3 +55,10 @@ export type TopicSearchResponse = {
   coverage: Record<string, any>
 }
 
+export type KeywordValidation = {
+  valid: boolean
+  error: string | null
+  position: number | null
+  terms: string[]
+  explanation: string | null
+}

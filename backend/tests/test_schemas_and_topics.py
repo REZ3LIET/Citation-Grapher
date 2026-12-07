@@ -2,61 +2,46 @@ import pytest
 from pydantic import ValidationError
 
 from app.schemas import RunCreate, RunExpand
-from app.topics import TopicAnnotator
 
 
 def test_run_configuration_normalizes_and_validates():
     request = RunCreate(
-        seeds=[" doi:one ", "doi:two", "doi:one"], topics=[" graphs ", "graphs"],
+        seeds=[" doi:one ", "doi:two", "doi:one"], keyword_expression="  graphs   AND (citation, reference) ",
         min_year=2020, max_year=2025,
     )
     assert request.seeds == ["doi:one", "doi:two"]
-    assert request.topics == ["graphs"]
+    assert request.keyword_expression == "graphs AND (citation, reference)"
     assert request.direction == "both"
     assert request.depth == 1
-    assert request.topic_filter is False
-    assert request.topic_filter_threshold is None
 
 
 def test_run_configuration_accepts_one_seed():
     request = RunCreate(
-        seeds=["doi:one"], topics=["graphs"], min_year=2020, max_year=2025,
+        seeds=["doi:one"], keyword_expression="graphs", min_year=2020, max_year=2025,
     )
     assert request.seeds == ["doi:one"]
 
 
 @pytest.mark.parametrize("payload", [
-    {"seeds": [], "topics": ["topic"], "min_year": 2020, "max_year": 2025},
-    {"seeds": ["one", "two"], "topics": [], "min_year": 2020, "max_year": 2025},
-    {"seeds": ["one", "two"], "topics": ["topic"], "min_year": 2026, "max_year": 2025},
-    {"seeds": ["one", "two"], "topics": ["topic"], "min_year": 2020, "max_year": 2025, "depth": 4},
+    {"seeds": [], "keyword_expression": "topic", "min_year": 2020, "max_year": 2025},
+    {"seeds": ["one", "two"], "keyword_expression": "", "min_year": 2020, "max_year": 2025},
+    {"seeds": ["one", "two"], "keyword_expression": "(a, b AND", "min_year": 2020, "max_year": 2025},
+    {"seeds": ["one", "two"], "min_year": 2020, "max_year": 2025},
+    {"seeds": ["one", "two"], "keyword_expression": "topic", "min_year": 2026, "max_year": 2025},
+    {"seeds": ["one", "two"], "keyword_expression": "topic", "min_year": 2020, "max_year": 2025, "depth": 4},
 ])
 def test_invalid_run_configuration_is_rejected(payload):
     with pytest.raises(ValidationError):
         RunCreate(**payload)
 
 
-def test_topic_annotation_preserves_all_scores_and_unclassified_state(monkeypatch):
-    annotator = TopicAnnotator("model-not-installed", 0.0)
-    results, metadata = annotator.annotate(
-        [{"title": "Citation graph retrieval", "abstract": "Research paper discovery"},
-         {"title": "x", "abstract": None}],
-        ["citation networks", "protein folding"],
-    )
-    assert set(results[0]["scores"]) == {"citation networks", "protein folding"}
-    assert results[0]["topics"] == ["citation networks", "protein folding"]
-    assert results[1] == {"topics": [], "scores": {}, "status": "unclassified"}
-    assert metadata["interpretation"] == "heuristic_not_probability"
+def test_invalid_keyword_expression_error_names_the_position():
+    with pytest.raises(ValidationError) as caught:
+        RunCreate(seeds=["doi:one"], keyword_expression="(a, b", min_year=2020, max_year=2025)
+    assert "Keyword filter: Missing closing ')' (at character 1)" in str(caught.value)
 
 
 def test_level_expansion_is_bounded():
     assert RunExpand(target_level=2).target_level == 2
     with pytest.raises(ValidationError):
         RunExpand(target_level=4)
-
-
-
-def test_topic_filter_threshold_must_be_a_similarity_between_zero_and_one():
-    with pytest.raises(ValidationError):
-        RunCreate(seeds=["doi:one"], topics=["graphs"], min_year=2020, max_year=2025,
-                  topic_filter=True, topic_filter_threshold=1.5)

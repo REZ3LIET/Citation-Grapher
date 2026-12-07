@@ -1,5 +1,17 @@
 # Citation Graph Application — Implementation Plan
 
+> **Superseded policies (2026-12, `simplify_search` branch).** This plan records
+> the original design. Two of its policies were later changed (see
+> `CHANGELOG.md`):
+> - Guiding topics and embedding-based topic annotation were replaced by a
+>   Boolean **keyword filter** on title and abstract. It **does** restrict
+>   discovery: papers that don't match are not kept, expanded, or counted toward
+>   the 500/1,000 limits. Seeds are always kept, and papers without an abstract
+>   are kept as "unchecked".
+> - GROBID PDF seed identification was removed.
+>
+> `DOCUMENTATION.md` describes the current behavior.
+
 ## 1. Product objective and delivery target
 
 Build a local-first **research literature discovery tool** for researchers who

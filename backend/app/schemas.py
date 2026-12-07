@@ -5,30 +5,31 @@ from typing import Literal
 
 from pydantic import BaseModel, Field, model_validator
 
+from .topics.keywords import KeywordExpressionError, parse_expression
+
 
 Direction = Literal["backward", "forward", "both"]
 
 
 class RunCreate(BaseModel):
     seeds: list[str] = Field(min_length=1)
-    topics: list[str] = Field(min_length=1)
+    # Boolean keyword filter on title + abstract (see topics/keywords.py). Only matching
+    # papers (plus seeds and papers without enough abstract to check) are retained.
+    keyword_expression: str = Field(min_length=1, max_length=2000)
     min_year: int = Field(ge=1000, le=3000)
     max_year: int = Field(ge=1000, le=3000)
     direction: Direction = "both"
     depth: int = Field(default=1, ge=1, le=3)
-    # Opt-in: drop discovered candidates whose best guiding-topic score falls below the
-    # threshold, so they are neither retained nor expanded. None uses the server default.
-    topic_filter: bool = False
-    topic_filter_threshold: float | None = Field(default=None, ge=0, le=1)
 
     @model_validator(mode="after")
     def validate_configuration(self):
         self.seeds = list(dict.fromkeys(seed.strip() for seed in self.seeds if seed.strip()))
-        self.topics = list(dict.fromkeys(topic.strip() for topic in self.topics if topic.strip()))
         if not self.seeds:
             raise ValueError("At least one seed paper is required")
-        if not self.topics:
-            raise ValueError("At least one guiding topic is required")
+        try:
+            self.keyword_expression = parse_expression(self.keyword_expression).source
+        except KeywordExpressionError as exc:
+            raise ValueError(f"Keyword filter: {exc}") from exc
         if self.min_year > self.max_year:
             raise ValueError("Minimum year must not exceed maximum year")
         return self
@@ -65,6 +66,18 @@ class TopicSearchResponse(BaseModel):
     query: str
     papers: list[TopicSearchPaper]
     coverage: dict
+
+
+class KeywordValidateRequest(BaseModel):
+    expression: str = Field(max_length=2000)
+
+
+class KeywordValidateResponse(BaseModel):
+    valid: bool
+    error: str | None = None
+    position: int | None = None
+    terms: list[str] = Field(default_factory=list)
+    explanation: str | None = None
 
 
 class RunExpand(BaseModel):

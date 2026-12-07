@@ -74,4 +74,25 @@ describe('Explorer graph navigation', () => {
     expect(screen.getByRole('button', { name: 'causal' })).toHaveAttribute('aria-pressed', 'false')
     expect(graphProps.current!.papers).toHaveLength(3)
   })
+
+  it('hides unchecked papers on request and explains keyword status in the detail panel', () => {
+    const keywordData: GraphData = {
+      ...data,
+      papers: [
+        { ...makePaper('p1', true, { unlearning: 1, llm: 0 }), classification_status: 'seed' },
+        { ...makePaper('p2', false, { unlearning: 1, llm: 1 }), classification_status: 'matched' },
+        { ...makePaper('p3', false, { unlearning: 0, llm: 0 }), classification_status: 'unchecked' },
+      ],
+    }
+    render(<Explorer data={keywordData} />)
+    expect(screen.queryByLabelText('Minimum relevance')).not.toBeInTheDocument()
+    expect(screen.getByText('Matched keywords')).toBeInTheDocument()
+    expect(screen.getByText(/Seed paper; always kept/)).toBeInTheDocument()
+    expect(document.getElementById('paper-p3')).not.toBeNull()
+    fireEvent.click(screen.getByRole('checkbox', { name: /Hide unchecked \(1\)/ }))
+    expect(document.getElementById('paper-p3')).toBeNull()
+    expect(graphProps.current!.papers.map((paper) => paper.id).sort()).toEqual(['p1', 'p2'])
+    fireEvent.click(screen.getByRole('button', { name: 'Reset graph' }))
+    expect(document.getElementById('paper-p3')).not.toBeNull()
+  })
 })

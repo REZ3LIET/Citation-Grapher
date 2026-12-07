@@ -1,4 +1,4 @@
-import { AlertTriangle, CheckCircle2, Database, GitFork, LoaderCircle, PauseCircle } from 'lucide-react'
+import { AlertTriangle, CheckCircle2, Database, Filter, GitFork, LoaderCircle, PauseCircle } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import { api } from '../../api/client'
 import type { RunSummary } from '../../types'
@@ -74,6 +74,7 @@ export function DiscoveryProgress({ run, onUpdate, onExplore }: Props) {
       <article><Database /><span>Retained papers</span><strong>{papers}</strong><small>500 pause · 1,000 final limit</small></article>
       <article><GitFork /><span>Citation edges</span><strong>{run.counters.citations ?? '—'}</strong><small>within the retained graph</small></article>
       <article><CheckCircle2 /><span>Resolved seeds</span><strong>{run.counters.resolved_seeds ?? '—'}</strong><small>of {run.counters.input_seeds ?? run.config.seeds?.length ?? '—'} supplied</small></article>
+      {run.config.keyword_expression && <article><Filter /><span>Excluded by keywords</span><strong>{run.counters.keyword_excluded ?? 0}</strong><small>not kept, expanded, or counted</small></article>}
       <article><PauseCircle /><span>Provider requests</span><strong>{run.counters.provider_requests ?? 0}</strong><small>of {run.config.collection_budgets?.provider_requests_per_run ?? 1500}</small></article>
     </section>
         {running && <section className="run-controls">

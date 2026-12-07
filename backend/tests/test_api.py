@@ -18,6 +18,32 @@ def test_health_endpoint():
         assert client.get("/api/health").json() == {"status": "ok"}
 
 
+def test_pdf_seed_identification_route_is_removed():
+    with TestClient(app) as client:
+        response = client.post(
+            "/api/seed-pdfs/identify",
+            files={"file": ("paper.pdf", b"%PDF-1.4 test", "application/pdf")},
+        )
+    assert response.status_code == 404
+
+
+def test_keyword_expression_validation_endpoint():
+    with TestClient(app) as client:
+        valid = client.post("/api/keyword-expression/validate", json={
+            "expression": '(unlearning, attribution) AND ((llm, "large language model") NOT (vlm, mllm))',
+        }).json()
+        invalid = client.post("/api/keyword-expression/validate", json={"expression": "(a, b AND"}).json()
+        too_long = client.post("/api/keyword-expression/validate", json={"expression": "a" * 2001})
+    assert valid["valid"] is True
+    assert valid["terms"] == ["unlearning", "attribution", "llm", "large language model", "vlm", "mllm"]
+    assert valid["explanation"].endswith("none of [vlm, mllm]")
+    assert invalid == {
+        "valid": False, "error": "Expected a keyword or '(' at the end", "position": 9,
+        "terms": [], "explanation": None,
+    }
+    assert too_long.status_code == 422
+
+
 def test_topic_search_returns_bounded_review_candidates(monkeypatch):
     class SearchProvider:
         def __init__(self, *_args, **_kwargs):
@@ -106,14 +132,20 @@ def test_completed_level_can_resume_in_place(monkeypatch):
 
 
 
-def test_topic_filter_defaults_to_the_configured_threshold(monkeypatch):
+def test_create_run_stores_normalized_keyword_expression_and_rejects_invalid(monkeypatch):
     monkeypatch.setattr("app.api.routes.runner.enqueue", lambda _run_id: None)
     with TestClient(app) as client:
-        response = client.post("/api/runs", json={
-            "seeds": ["10.1/abc"], "topics": ["unlearning"], "min_year": 2020,
-            "max_year": 2026, "topic_filter": True,
+        created = client.post("/api/runs", json={
+            "seeds": ["10.1/abc"], "keyword_expression": "unlearning  AND (llm, vlm)",
+            "min_year": 2020, "max_year": 2026,
         })
-    assert response.status_code == 201
-    config = response.json()["config"]
-    assert config["topic_filter"] is True
-    assert config["topic_filter_threshold"] == 0.35
+        invalid = client.post("/api/runs", json={
+            "seeds": ["10.1/abc"], "keyword_expression": "(unlearning, llm",
+            "min_year": 2020, "max_year": 2026,
+        })
+    assert created.status_code == 201
+    config = created.json()["config"]
+    assert config["keyword_expression"] == "unlearning AND (llm, vlm)"
+    assert "topics" not in config and "topic_filter" not in config
+    assert invalid.status_code == 422
+    assert "Missing closing ')'" in invalid.text

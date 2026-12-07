@@ -1,4 +1,4 @@
-import type { GraphData, RunSummary, TopicSearchResponse } from '../types'
+import type { GraphData, KeywordValidation, RunSummary, TopicSearchResponse } from '../types'
 
 async function request<T>(url: string, options?: RequestInit): Promise<T> {
   const response = await fetch(url, options)
@@ -16,6 +16,9 @@ export const api = {
   searchTopics: (body: unknown) => request<TopicSearchResponse>('/api/topic-search', {
     method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
   }),
+  validateKeywords: (expression: string) => request<KeywordValidation>('/api/keyword-expression/validate', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ expression }),
+  }),
   getRun: (id: string) => request<RunSummary>(`/api/runs/${id}`),
   continueRun: (id: string) => request<RunSummary>(`/api/runs/${id}/continue`, { method: 'POST' }),
   expandRun: (id: string, targetLevel: number) => request<RunSummary>(`/api/runs/${id}/expand`, {
@@ -29,11 +32,6 @@ export const api = {
     body.append('papers_file', papers)
     body.append('citations_file', citations)
     return request<RunSummary>('/api/import', { method: 'POST', body })
-  },
-  identifyPdf: (file: File) => {
-    const body = new FormData()
-    body.append('file', file)
-    return request<{ identifier: string; title: string | null; year: number | null }>('/api/seed-pdfs/identify', { method: 'POST', body })
   },
   exportSubset: async (id: string, body: unknown) => {
     const response = await fetch(`/api/runs/${id}/exports/subset`, {

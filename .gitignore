@@ -16,6 +16,16 @@ data/runs/*
 .env*
 !.env.example
 
+# Run data created when the backend is started from frontend/ (relative data paths)
+frontend/data/
+
+# Test coverage reports
+htmlcov/
+frontend/coverage/
+
+# OS and local tool files
+.DS_Store
+.claude/settings.local.json
 
 # graphify knowledge-graph output (regenerate with /graphify)
 graphify-out/

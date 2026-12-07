@@ -32,7 +32,6 @@ h1 em { color: var(--green); }
 .mode-toggle{display:grid;grid-template-columns:1fr 1fr;margin-bottom:1.3rem;border:1px solid var(--line)}.mode-toggle button{border:0;background:#fffdfa;padding:.7rem;font-size:.75rem}.mode-toggle button.active{background:var(--ink);color:white}.topic-search-panel{margin-bottom:1.2rem}.topic-search-button{width:100%;margin-top:-.45rem}.topic-results{border:1px solid var(--line);margin-top:.8rem;background:#fffdfa}.topic-results-heading{display:flex;align-items:center;justify-content:space-between;padding:.7rem;border-bottom:1px solid var(--line);font-size:.75rem}.topic-results-heading button{border:0;background:transparent;color:var(--green);font-size:.7rem;font-weight:700}.search-coverage{margin:0;padding:.65rem;background:#fff0d5;color:#75501b;font-size:.68rem;line-height:1.4}.topic-result-list{max-height:280px;overflow:auto}.topic-result-list .topic-result{display:grid;grid-template-columns:auto 1fr;gap:.6rem;margin:0;padding:.7rem;border-bottom:1px solid #e6e0d5;cursor:pointer}.topic-result input{width:auto;margin-top:.2rem}.topic-result span{display:block}.topic-result b{display:block;font-size:.72rem;line-height:1.35}.topic-result small{display:block;color:#6f7973;font-weight:400;font-size:.64rem;margin-top:.2rem}
 form label { display: flex; flex-direction: column; gap: .5rem; font-size: .8rem; font-weight: 700; margin-bottom: 1.2rem; }
 form label > span { float: right; color: #7c867e; font-weight: 400; }
-.pdf-seed { background: #f0ede4; padding: .75rem; border: 1px dashed #bbb4a7; }.pdf-seed input{background:transparent;border:0;padding:0}.pdf-seed small{color:#657169;font-weight:500}
 textarea, input, select { border: 1px solid #cfc8bb; background: #fffdfa; border-radius: 3px; padding: .78rem .85rem; color: var(--ink); outline: 0; }
 textarea:focus, input:focus, select:focus { border-color: var(--green); box-shadow: 0 0 0 3px #30624d18; }
 .field-row { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; }
@@ -56,7 +55,7 @@ textarea:focus, input:focus, select:focus { border-color: var(--green); box-shad
 .progress-heading p { color: #66726c; }
 .status-pill { border: 1px solid #8ba99a; color: #315c49; border-radius: 999px; padding: .55rem .85rem; font-size: .72rem; text-transform: capitalize; background: #e4eee7; }
 .status-pill.paused { background: #fff0d5; border-color: #d7aa5c; color: #8a5b12; }
-.metric-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 1px; background: var(--line); margin: 2rem 0; border: 1px solid var(--line); }
+.metric-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 1px; background: var(--line); margin: 2rem 0; border: 1px solid var(--line); }
 .metric-grid article { background: var(--paper); padding: 1.5rem; display: grid; grid-template-columns: 1fr auto; gap: .4rem; }
 .metric-grid svg { color: var(--orange); grid-column: 2; grid-row: 1/3; }
 .metric-grid span { font-size: .75rem; color: #68736d; text-transform: uppercase; letter-spacing: .08em; }
@@ -101,3 +100,14 @@ textarea:focus, input:focus, select:focus { border-color: var(--green); box-shad
 .how-to strong { color: var(--ink); }
 .run-controls { display: flex; justify-content: space-between; align-items: center; gap: 1rem; margin-top: 1.5rem; padding: 1rem 1.2rem; border: 1px solid var(--line); background: var(--paper); }
 .run-controls .eta { margin: 0; color: #52635e; font-size: .9rem; }
+.keyword-hint { display: block; color: #657169; font-weight: 500; font-size: .72rem; margin-top: .35rem; line-height: 1.6; }
+.keyword-hint code { background: #f0ede4; padding: 0 .25rem; }
+.keyword-feedback { display: grid; gap: .45rem; }
+.keyword-explanation { margin: 0; font-size: .8rem; color: var(--green); font-weight: 600; }
+.keyword-terms { display: flex; flex-wrap: wrap; gap: .35rem; }
+.keyword-terms span { border: 1px solid #bbb4a7; padding: .1rem .45rem; font-size: .72rem; }
+.unchecked-badge { border: 1px dashed #bbb4a7 !important; color: #8a918c; font-style: italic; }
+.unchecked-toggle { display: inline-flex; align-items: center; gap: .35rem; }
+.keyword-status { font-size: .78rem; color: #657169; margin: 0 0 .5rem; }
+.keyword-terms .hit { border-color: var(--green); color: var(--green); font-weight: 600; }
+.keyword-terms .miss { color: #a3a9a5; text-decoration: line-through; }

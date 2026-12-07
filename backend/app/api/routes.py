@@ -17,12 +17,13 @@ from ..core.runner import dumps, loads, runner
 from ..exports import build_subset_archive, export_run
 from ..models import CitationRecord, PaperRecord, RunRecord
 from ..providers import OpenAlexClient, ProviderBudgetExceeded, ProviderRateLimited
-from ..providers.grobid import identify_pdf
 from ..providers.arxiv import search_arxiv
 from ..schemas import (
-    CitationView, GraphView, PaperView, RunCreate, RunExpand, RunSummary, SubsetExportRequest,
-    TopicSearchPaper, TopicSearchRequest, TopicSearchResponse,
+    CitationView, GraphView, KeywordValidateRequest, KeywordValidateResponse, PaperView, RunCreate,
+    RunExpand, RunSummary, SubsetExportRequest, TopicSearchPaper, TopicSearchRequest,
+    TopicSearchResponse,
 )
+from ..topics.keywords import KeywordExpressionError, parse_expression
 
 
 router = APIRouter(prefix="/api")
@@ -118,27 +119,19 @@ def topic_search(payload: TopicSearchRequest) -> TopicSearchResponse:
     )
 
 
-@router.post("/seed-pdfs/identify")
-async def identify_seed_pdf(file: UploadFile = File(...)) -> dict:
-    if file.content_type != "application/pdf" and not (file.filename or "").lower().endswith(".pdf"):
-        raise HTTPException(415, "A PDF file is required")
-    content = await file.read(25_000_001)
-    if len(content) > 25_000_000:
-        raise HTTPException(413, "PDF must be no larger than 25 MB")
-    if not content.startswith(b"%PDF"):
-        raise HTTPException(400, "File does not have a valid PDF signature")
+@router.post("/keyword-expression/validate", response_model=KeywordValidateResponse)
+def validate_keyword_expression(payload: KeywordValidateRequest) -> KeywordValidateResponse:
     try:
-        return identify_pdf(content, settings.grobid_base_url)
-    except Exception as exc:
-        raise HTTPException(503, f"Local PDF metadata extraction is unavailable: {exc}") from exc
+        expression = parse_expression(payload.expression)
+    except KeywordExpressionError as exc:
+        return KeywordValidateResponse(valid=False, error=exc.message, position=exc.position)
+    return KeywordValidateResponse(valid=True, terms=expression.terms, explanation=expression.explain())
 
 
 @router.post("/runs", response_model=RunSummary, status_code=201)
 def create_run(payload: RunCreate, db: Session = Depends(get_db)) -> RunSummary:
     run_id = str(uuid.uuid4())
     config = payload.model_dump()
-    if config["topic_filter_threshold"] is None:
-        config["topic_filter_threshold"] = settings.topic_threshold
     config["collection_budgets"] = {
         "pages_per_query": settings.max_pages_per_query,
         "candidates_per_parent_direction": settings.max_candidates_per_parent_direction,

@@ -12,7 +12,6 @@ class Settings(BaseSettings):
     database_url: str = "sqlite:///./data/citation_grapher.db"
     runs_dir: Path = Path("./data/runs")
     openalex_base_url: str = "https://api.openalex.org"
-    grobid_base_url: str = "http://localhost:8070"
     max_pages_per_query: int = 3
     max_candidates_per_parent_direction: int = 600
     max_pending_candidates_per_depth: int = 10_000
@@ -20,8 +19,9 @@ class Settings(BaseSettings):
     max_topic_search_requests: int = 4
     paper_warning_threshold: int = 500
     paper_hard_limit: int = 1_000
-    topic_threshold: float = 0.35
-    embedding_model: str = "sentence-transformers/all-MiniLM-L6-v2"
+    # Abstracts shorter than this cannot be checked against the keyword filter; such
+    # papers are kept and labelled "unchecked".
+    keyword_min_abstract_words: int = 20
     request_timeout_seconds: float = 20.0
     provider_max_retries: int = 3
     provider_retry_base_seconds: float = 0.5

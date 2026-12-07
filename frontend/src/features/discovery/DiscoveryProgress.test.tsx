@@ -20,6 +20,15 @@ describe('DiscoveryProgress level expansion', () => {
     expect(screen.getByRole('checkbox', { name: /Auto-run remaining levels/ })).not.toBeChecked()
   })
 
+  it('shows keyword exclusions only for keyword-filtered runs', () => {
+    const { unmount } = render(<DiscoveryProgress run={run} onUpdate={vi.fn()} onExplore={vi.fn()} />)
+    expect(screen.queryByText('Excluded by keywords')).not.toBeInTheDocument()
+    unmount()
+    render(<DiscoveryProgress run={{ ...run, config: { ...run.config, keyword_expression: 'unlearning' }, counters: { ...run.counters, keyword_excluded: 63 } }} onUpdate={vi.fn()} onExplore={vi.fn()} />)
+    expect(screen.getByText('Excluded by keywords')).toBeInTheDocument()
+    expect(screen.getByText('63')).toBeInTheDocument()
+  })
+
   it('groups repeated warnings and shows their occurrence count', () => {
     render(<DiscoveryProgress run={{ ...run, warnings: [
       { code: 'unresolved_bibliography_entries', message: 'Some bibliography entries could not be resolved.' },

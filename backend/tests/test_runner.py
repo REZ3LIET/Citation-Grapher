@@ -370,54 +370,54 @@ def test_requested_levels_are_completed_and_checkpointed_sequentially(monkeypatc
         assert {paper.depth for paper in papers} == {0, 1, 2}
 
 
+KEYWORDS = "unlearning AND (llm, large language model) NOT (vlm)"
+LONG = " ".join(["filler"] * 25)
 
-class TopicMixProvider(FakeProvider):
+
+def keyword_work(identifier: str, abstract: str | None) -> Work:
+    work = make_work(identifier, 2025)
+    work.title = f"Study {identifier}"
+    work.abstract = abstract
+    return work
+
+
+def relevant(identifier: str) -> Work:
+    return keyword_work(identifier, f"Machine unlearning for large language models. {LONG}")
+
+
+def off_topic(identifier: str) -> Work:
+    return keyword_work(identifier, f"Protein folding with diffusion models. {LONG}")
+
+
+class KeywordMixProvider(FakeProvider):
     def backward(self, work, _limit, consume):
         consume()
         if work.openalex_id != "S1":
             return [], {"retrieved": 0, "known_total": 0, "capped": False, "reason": None}
-        relevant = make_work("REL", 2025)
-        relevant.title, relevant.abstract = "Machine unlearning for language models", None
-        off_topic = make_work("OFF", 2025)
-        off_topic.title, off_topic.abstract = "Protein folding with diffusion", None
-        unscorable = make_work("UNK", 2025)
-        unscorable.title, unscorable.abstract = "Errata", None
-        found = [relevant, off_topic, unscorable]
-        return found, {"retrieved": 3, "known_total": 3, "capped": False, "reason": None}
+        found = [
+            relevant("REL"),
+            off_topic("OFF"),
+            keyword_work("VLM", f"Unlearning for LLM and VLM agents. {LONG}"),
+            keyword_work("UNK", None),
+        ]
+        return found, {"retrieved": len(found), "known_total": len(found), "capped": False, "reason": None}
 
 
-class KeywordAnnotator:
-    """Scores 0.9 when a title mentions a topic, 0.1 otherwise; short titles are unscorable."""
-
-    def __init__(self, *_args, **_kwargs):
-        pass
-
-    def annotate(self, papers, topics):
-        results = []
-        for paper in papers:
-            title = (paper.get("title") or "").lower()
-            if len(title.split()) < 3:
-                results.append({"topics": [], "scores": {}, "status": "unclassified"})
-                continue
-            scores = {topic: 0.9 if topic in title else 0.1 for topic in topics}
-            labels = [topic for topic, score in scores.items() if score >= 0.35]
-            results.append({"topics": labels, "scores": scores, "status": "classified"})
-        return results, {"model": "keyword", "backend": "keyword-test"}
-
-
-def run_topic_mix(monkeypatch, tmp_path, run_id, **config_overrides):
+def run_keyword_mix(monkeypatch, tmp_path, run_id, provider=KeywordMixProvider, seeds=("seed one",),
+                    settings_overrides=None, **config_overrides):
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False})
     Base.metadata.create_all(engine)
     sessions = sessionmaker(bind=engine, expire_on_commit=False)
     monkeypatch.setattr(runner_module, "SessionLocal", sessions)
-    monkeypatch.setattr(runner_module, "OpenAlexClient", TopicMixProvider)
-    monkeypatch.setattr(runner_module, "TopicAnnotator", KeywordAnnotator)
-    settings = Settings(database_url="sqlite://", runs_dir=tmp_path, max_provider_requests_per_run=20)
+    monkeypatch.setattr(runner_module, "OpenAlexClient", provider)
+    settings = Settings(database_url="sqlite://", runs_dir=tmp_path, max_provider_requests_per_run=20,
+                        **(settings_overrides or {}))
     config = {
-        "seeds": ["seed one"], "topics": ["unlearning"],
+        "seeds": list(seeds), "keyword_expression": KEYWORDS,
         "min_year": 2020, "max_year": 2026, "direction": "backward", "depth": 1,
         **config_overrides,
     }
+    config = {key: value for key, value in config.items() if value is not None}
     with sessions() as session:
         session.add(RunRecord(
             id=run_id, phase="created", config_json=json.dumps(config),
@@ -425,33 +425,164 @@ def run_topic_mix(monkeypatch, tmp_path, run_id, **config_overrides):
             checkpoint_json="{}", coverage_json='{"retrieval_complete":true}',
         ))
         session.commit()
-    DiscoveryRunner(settings)._execute(run_id)
-    return sessions
+    return sessions, settings
 
 
-def test_topic_filter_prunes_off_topic_candidates_but_keeps_unscorable(monkeypatch, tmp_path):
-    sessions = run_topic_mix(
-        monkeypatch, tmp_path, "topic-filter", topic_filter=True, topic_filter_threshold=0.35,
-    )
+def statuses(session) -> dict[str, str]:
+    return {paper.canonical_id: paper.classification_status for paper in session.scalars(select(PaperRecord))}
+
+
+def test_keyword_filter_drops_mismatches_and_keeps_seeds_and_unchecked(monkeypatch, tmp_path):
+    sessions, settings = run_keyword_mix(monkeypatch, tmp_path, "keywords")
+    DiscoveryRunner(settings)._execute("keywords")
     with sessions() as session:
-        run = session.get(RunRecord, "topic-filter")
+        run = session.get(RunRecord, "keywords")
         assert run.phase == "completed"
-        retained = set(session.scalars(select(PaperRecord.canonical_id)).all())
-        assert retained == {"openalex:S1", "openalex:REL", "openalex:UNK"}
+        # The seed does not mention the keywords but is always kept.
+        assert statuses(session) == {
+            "openalex:S1": "seed", "openalex:REL": "matched", "openalex:UNK": "unchecked",
+        }
         cited = set(session.scalars(select(CitationRecord.cited_paper_id)).all())
-        assert "openalex:OFF" not in cited
-        exclusions = [item for item in json.loads(run.exclusions_json) if item["reason"] == "below_topic_relevance"]
-        assert [item["value"] for item in exclusions] == ["openalex:OFF"]
-        assert exclusions[0]["level"] == 1 and exclusions[0]["best_score"] == 0.1
-        assert json.loads(run.counters_json)["topic_pruned"] == 1
-        level = json.loads(run.coverage_json)["topic_filter"]["levels"][0]
-        assert level == {"level": 1, "scored": 2, "pruned": 1, "kept": 2, "kept_unscorable": 1}
+        assert cited == {"openalex:REL", "openalex:UNK"}
+        exclusions = [item for item in json.loads(run.exclusions_json) if item["reason"] == "keyword_mismatch"]
+        assert exclusions == [
+            {"reason": "keyword_mismatch", "value": "openalex:OFF", "level": 1},
+            {"reason": "keyword_mismatch", "value": "openalex:VLM", "level": 1},
+        ]
+        assert json.loads(run.counters_json)["keyword_excluded"] == 2
+        coverage = json.loads(run.coverage_json)
+        summary = coverage["keyword_filter"]
+        assert summary["expression"] == KEYWORDS
+        assert summary["levels"] == [{"level": 1, "checked": 4, "matched": 1, "rejected": 2, "unchecked": 1}]
+        assert summary["retained_by_status"] == {"matched": 1, "unchecked": 1, "seed": 1, "rejected": 0}
+        assert coverage["seed_diagnostics"][0]["excluded_by_keyword"] == 2
+        rel = session.scalar(select(PaperRecord).where(PaperRecord.canonical_id == "openalex:REL"))
+        assert json.loads(rel.topics_json) == ["unlearning", "large language model"]
+        assert json.loads(rel.relevance_scores_json) == {"unlearning": 1.0, "llm": 0.0, "large language model": 1.0, "vlm": 0.0}
 
 
-def test_topic_filter_off_keeps_every_candidate(monkeypatch, tmp_path):
-    sessions = run_topic_mix(monkeypatch, tmp_path, "no-topic-filter")
+class CrowdedProvider(FakeProvider):
+    """Six off-topic papers arrive before two relevant ones."""
+
+    def backward(self, work, _limit, consume):
+        consume()
+        if work.openalex_id != "S1":
+            return [], {"retrieved": 0, "known_total": 0, "capped": False, "reason": None}
+        found = [off_topic(f"OFF{index}") for index in range(6)] + [relevant("REL1"), relevant("REL2")]
+        return found, {"retrieved": len(found), "known_total": len(found), "capped": False, "reason": None}
+
+
+def test_mismatches_do_not_use_level_capacity_or_paper_limits(monkeypatch, tmp_path):
+    # Without the filter, 8 candidates would hit the 4-candidate level capacity and the 4-paper pause.
+    sessions, settings = run_keyword_mix(
+        monkeypatch, tmp_path, "crowded", provider=CrowdedProvider,
+        settings_overrides={"paper_warning_threshold": 4, "paper_hard_limit": 5},
+    )
+    DiscoveryRunner(settings)._execute("crowded")
     with sessions() as session:
-        run = session.get(RunRecord, "no-topic-filter")
-        assert session.scalar(select(func.count(PaperRecord.id))) == 4
-        assert "topic_pruned" not in json.loads(run.counters_json)
-        assert "topic_filter" not in json.loads(run.coverage_json)
+        run = session.get(RunRecord, "crowded")
+        assert run.phase == "completed"
+        assert set(statuses(session)) == {"openalex:S1", "openalex:REL1", "openalex:REL2"}
+        coverage = json.loads(run.coverage_json)
+        assert coverage["retrieval_complete"] is True
+        assert not any(item["reason"] == "level_paper_capacity" for item in coverage.get("limitations", []))
+        assert json.loads(run.counters_json)["keyword_excluded"] == 6
+
+
+def test_unfiltered_baseline_would_hit_the_pause(monkeypatch, tmp_path):
+    sessions, settings = run_keyword_mix(
+        monkeypatch, tmp_path, "crowded-legacy", provider=CrowdedProvider, keyword_expression=None,
+        settings_overrides={"paper_warning_threshold": 4, "paper_hard_limit": 5},
+    )
+    DiscoveryRunner(settings)._execute("crowded-legacy")
+    with sessions() as session:
+        assert session.get(RunRecord, "crowded-legacy").phase == "awaiting_continue"
+
+
+def test_legacy_config_without_keywords_runs_unfiltered(monkeypatch, tmp_path):
+    sessions, settings = run_keyword_mix(monkeypatch, tmp_path, "legacy", keyword_expression=None,
+                                         topics=["unlearning"])
+    DiscoveryRunner(settings)._execute("legacy")
+    with sessions() as session:
+        run = session.get(RunRecord, "legacy")
+        assert run.phase == "completed"
+        assert set(statuses(session).values()) == {"unfiltered"}
+        assert len(statuses(session)) == 5
+        assert "keyword_filter" not in json.loads(run.coverage_json)
+        assert "keyword_excluded" not in json.loads(run.counters_json)
+
+
+class ProcessCrash(BaseException):
+    """Escapes the runner's provider error handling, like a killed process."""
+
+
+class SharedOffTopicProvider(FakeProvider):
+    """Both seeds cite the same off-topic paper; the second retrieval crashes once."""
+
+    crashed = False
+
+    def backward(self, work, _limit, consume):
+        consume()
+        if work.openalex_id == "S2" and not SharedOffTopicProvider.crashed:
+            SharedOffTopicProvider.crashed = True
+            raise ProcessCrash()
+        found = [off_topic("SHARED"), relevant(f"REL{work.openalex_id}")]
+        return found, {"retrieved": 2, "known_total": 2, "capped": False, "reason": None}
+
+
+def test_restart_mid_collection_does_not_duplicate_keyword_exclusions(monkeypatch, tmp_path):
+    SharedOffTopicProvider.crashed = False
+    sessions, settings = run_keyword_mix(
+        monkeypatch, tmp_path, "restart", provider=SharedOffTopicProvider, seeds=("seed one", "seed two"),
+    )
+    try:
+        DiscoveryRunner(settings)._execute("restart")
+    except ProcessCrash:
+        pass
+    else:
+        raise AssertionError("the first process should crash during the second retrieval")
+    DiscoveryRunner(settings)._execute("restart")
+    with sessions() as session:
+        run = session.get(RunRecord, "restart")
+        assert run.phase == "completed"
+        exclusions = [item for item in json.loads(run.exclusions_json) if item["reason"] == "keyword_mismatch"]
+        assert exclusions == [{"reason": "keyword_mismatch", "value": "openalex:SHARED", "level": 1}]
+        assert json.loads(run.counters_json)["keyword_excluded"] == 1
+        assert set(statuses(session)) == {"openalex:S1", "openalex:S2", "openalex:RELS1", "openalex:RELS2"}
+        level = json.loads(run.coverage_json)["keyword_filter"]["levels"][0]
+        assert level == {"level": 1, "checked": 3, "matched": 2, "rejected": 1, "unchecked": 0}
+
+
+def test_keyword_run_exports_and_reimports_with_keyword_fields(monkeypatch, tmp_path):
+    import csv
+
+    from fastapi.testclient import TestClient
+
+    from app.main import app
+
+    sessions, settings = run_keyword_mix(monkeypatch, tmp_path, "export-keywords")
+    DiscoveryRunner(settings)._execute("export-keywords")
+    run_dir = tmp_path / "export-keywords"
+    metadata = json.loads((run_dir / "run_metadata.json").read_text())
+    assert metadata["coverage"]["keyword_filter"]["expression"] == KEYWORDS
+    rows = {row["paper_id"]: row for row in csv.DictReader((run_dir / "papers.csv").open())}
+    assert rows["openalex:REL"]["classification_status"] == "matched"
+    assert json.loads(rows["openalex:REL"]["topics"]) == ["unlearning", "large language model"]
+    assert rows["openalex:UNK"]["classification_status"] == "unchecked"
+
+    # The app's startup hook uses the runner's SessionLocal; restore the real one for the import.
+    monkeypatch.undo()
+    with TestClient(app) as client:
+        response = client.post("/api/import", files={
+            "papers_file": ("papers.csv", (run_dir / "papers.csv").read_bytes(), "text/csv"),
+            "citations_file": ("citations.csv", (run_dir / "citations.csv").read_bytes(), "text/csv"),
+        })
+        assert response.status_code == 201, response.text
+        graph = client.get(f"/api/runs/{response.json()['id']}/graph").json()
+    imported = {paper["id"]: paper for paper in graph["papers"]}
+    assert imported["openalex:REL"]["classification_status"] == "matched"
+    assert imported["openalex:REL"]["relevance_scores"] == {
+        "unlearning": 1.0, "llm": 0.0, "large language model": 1.0, "vlm": 0.0,
+    }
+    assert imported["openalex:UNK"]["classification_status"] == "unchecked"
+    assert imported["openalex:S1"]["classification_status"] == "seed"

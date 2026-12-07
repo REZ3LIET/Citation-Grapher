@@ -19,28 +19,14 @@ Items here must not be presented as available v1 behavior.
 
 ## Next up
 
-- [ ] Remove the PDF-upload seed option and the GROBID dependency. It is the
-  only GROBID consumer (`POST /api/seed-pdfs/identify`), discovery never uses
-  it, and dropping it keeps a hosted backend to one small container. Remove:
-  - `addPdf`, `pdfStatus`, and the "Or add a paper PDF" field in
-    `frontend/src/features/configuration/StudyConfiguration.tsx`, plus the
-    "processed by local GROBID" assertion in `StudyConfiguration.test.tsx`;
-  - `identifyPdf` in `frontend/src/api/client.ts` and `.pdf-seed` in
-    `frontend/src/styles.css`;
-  - the `/seed-pdfs/identify` route and its import in `backend/app/api/routes.py`;
-  - `backend/app/providers/grobid.py` (its `extract_pdf_references` is already
-    unused);
-  - `grobid_base_url` in `backend/app/core/config.py`,
-    `CITATION_GRAPHER_GROBID_BASE_URL` in `.env.example` and
-    `docker-compose.yml`, and the `grobid` service with its `pdf` profile;
-  - PDF/GROBID mentions in `README.md`, `DOCUMENTATION.md`, and `CLAUDE.md`.
-
-  Keep `python-multipart`: CSV import (`/api/import`) still uploads files.
-  Verify with `pytest`, `npm test`, and `npm run build`.
-- [ ] Sync `IMPLEMENTATION_PLAN.md` with the opt-in `topic_filter` run setting.
-  The plan still says guiding topics "never prune discovery", while
-  `DiscoveryRunner._prune_by_topic`, `README.md`, and `DOCUMENTATION.md` §10.1
-  describe opt-in per-level pruning.
+- [x] Remove the PDF-upload seed option and the GROBID dependency (route,
+  provider module, config, Compose service, UI field). See `CHANGELOG.md` Step 1.
+- [x] Restrict discovery with a Boolean keyword filter on title and abstract,
+  checked as papers are collected so only relevant papers count toward the
+  500/1,000 limits; replaces embedding-based topic relevance; editable and
+  validated on the config page. See `CHANGELOG.md` Steps 2–5.
+- [x] Sync `IMPLEMENTATION_PLAN.md`: a header note marks the "topics never prune"
+  policy and GROBID as superseded.
 
 ## Scale beyond the local MVP
 
@@ -71,7 +57,14 @@ Items here must not be presented as available v1 behavior.
 - Add a foundational-paper discovery mode using backward citation tracing and
   influence-based ranking. Evaluate DFS as one traversal option, but do not treat
   traversal order alone as evidence that a work is foundational.
-- Improve relevance ranking by combining semantic similarity, citation proximity
+- Match keywords in the introduction or full text, not only the title and
+  abstract. Keyless full text exists only for arXiv papers (arXiv HTML), at one
+  extra request per candidate against the 1,500-request run budget; a bounded
+  fallback for arXiv papers whose abstract does not match is the cheapest
+  option.
+- Offer to re-check "unchecked" papers (no abstract) when a later provider
+  response supplies an abstract, instead of keeping them unjudged.
+- Improve relevance ranking by combining keyword matches, citation proximity
   to seeds, and recency; keep each signal visible and configurable.
 - Construct hybrid topic/citation graphs.
 - Evaluate better resolution for arbitrary publication pages.

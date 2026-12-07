@@ -16,7 +16,7 @@ from ..exports import export_run
 from ..models import CitationRecord, PaperRecord, RunRecord
 from ..providers import OpenAlexClient, ProviderBudgetExceeded, ProviderRateLimited, Work
 from ..providers.arxiv import resolve_arxiv
-from ..topics import TopicAnnotator
+from ..topics import KeywordExpression, parse_expression
 
 
 ACTIVE_PHASES = {
@@ -67,13 +67,34 @@ class DiscoveryRunner:
         self.executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="citation-discovery")
         self._scheduled: set[str] = set()
         self._lock = threading.Lock()
-        self._annotator: TopicAnnotator | None = None
 
-    def _topic_annotator(self) -> TopicAnnotator:
-        # Loading the embedding model is expensive; reuse it across levels and runs.
-        if self._annotator is None:
-            self._annotator = TopicAnnotator(self.settings.embedding_model, self.settings.topic_threshold)
-        return self._annotator
+    @staticmethod
+    def _keyword_expression(config: dict) -> KeywordExpression | None:
+        # Runs created before keyword filtering have no expression and run unfiltered.
+        text = config.get("keyword_expression")
+        return parse_expression(text) if text else None
+
+    @staticmethod
+    def _keyword_coverage(coverage: dict, expression: KeywordExpression) -> dict:
+        return coverage.setdefault("keyword_filter", {
+            "expression": expression.source,
+            "explanation": expression.explain(),
+            "terms": expression.terms,
+            "fields": "title+abstract",
+            "unchecked_policy": "kept",
+            "levels": [],
+        })
+
+    def _record_keyword_level(self, run: RunRecord, expression: KeywordExpression, level: int, delta: dict) -> None:
+        coverage = loads(run.coverage_json, {})
+        summary = self._keyword_coverage(coverage, expression)
+        entry = next((item for item in summary["levels"] if item.get("level") == level), None)
+        if entry is None:
+            entry = {"level": level, "checked": 0, "matched": 0, "rejected": 0, "unchecked": 0}
+            summary["levels"].append(entry)
+        for key, value in delta.items():
+            entry[key] = int(entry.get(key) or 0) + value
+        run.coverage_json = dumps(coverage)
 
     def enqueue(self, run_id: str) -> None:
         with self._lock:
@@ -387,57 +408,6 @@ class DiscoveryRunner:
             providers={provider},
         )
 
-    def _prune_by_topic(self, run: RunRecord, config: dict, candidates: dict[str, Candidate], level: int) -> None:
-        """Drop collected candidates whose best guiding-topic score is below the threshold.
-
-        Runs once per level before scheduling, so pruned papers are never stored,
-        linked, or expanded. Papers without enough text to score are kept, and every
-        pruned paper is recorded as an exclusion rather than silently dropped.
-        """
-        if not config.get("topic_filter") or not candidates:
-            return
-        threshold = float(config.get("topic_filter_threshold", self.settings.topic_threshold))
-        annotator = self._topic_annotator()
-        items = list(candidates.items())
-        results, metadata = annotator.annotate(
-            [{"title": item.work.title, "abstract": item.work.abstract} for _, item in items],
-            config["topics"],
-        )
-        pruned = kept_unscorable = 0
-        for (key, _candidate), result in zip(items, results):
-            if result["status"] != "classified":
-                kept_unscorable += 1
-                continue
-            best = max(result["scores"].values(), default=0.0)
-            if best < threshold:
-                del candidates[key]
-                pruned += 1
-                self._add_exclusion(run, "below_topic_relevance", key, level=level,
-                                    best_score=round(best, 4), threshold=threshold)
-        counters = loads(run.counters_json, {})
-        counters["topic_pruned"] = int(counters.get("topic_pruned") or 0) + pruned
-        run.counters_json = dumps(counters)
-        coverage = loads(run.coverage_json, {})
-        summary = coverage.setdefault("topic_filter", {
-            "threshold": threshold, "score": "max cosine similarity across guiding topics",
-            "unscorable_policy": "kept", "levels": [],
-        })
-        summary["backend"] = metadata["backend"]
-        summary["model"] = metadata["model"]
-        summary["levels"] = [item for item in summary["levels"] if item.get("level") != level] + [{
-            "level": level, "scored": len(items) - kept_unscorable, "pruned": pruned,
-            "kept": len(candidates), "kept_unscorable": kept_unscorable,
-        }]
-        run.coverage_json = dumps(coverage)
-        if metadata["backend"].startswith("local-hash") and not any(
-            item.get("code") == "topic_filter_fallback" for item in loads(run.warnings_json, [])
-        ):
-            self._add_warning(
-                run, "topic_filter_fallback",
-                "Topic filtering used the local fallback embedding, which approximates keyword "
-                "overlap; install the embeddings extra for semantic filtering.",
-            )
-
     def _collect_frontier(self, session, run: RunRecord, provider: OpenAlexClient, checkpoint: dict) -> dict:
         config = loads(run.config_json, {})
         depth = checkpoint["depth"]
@@ -457,10 +427,10 @@ class DiscoveryRunner:
             max(0, self.settings.paper_hard_limit - retained_count),
         )
 
+        expression = self._keyword_expression(config)
+        keyword_rejected = set(checkpoint.get("keyword_rejected", []))
+
         def seal_candidates(finalize_after: str | None = None) -> dict:
-            # Pruning and sealing commit together, so a restart re-collects and
-            # re-prunes deterministically instead of recording exclusions twice.
-            self._prune_by_topic(run, config, candidates, depth + 1)
             ordered = schedule_balanced(list(candidates.values()), checkpoint["seed_order"])
             checkpoint.update({
                 "stage": "scheduling",
@@ -573,6 +543,8 @@ class DiscoveryRunner:
                     parent=parent.canonical_id, direction=direction,
                 )
             excluded_by_year = 0
+            excluded_by_keyword = 0
+            keyword_delta = {"checked": 0, "matched": 0, "rejected": 0, "unchecked": 0}
             for found_work in found:
                 if found_work.year is None:
                     self._add_exclusion(run, "missing_year", found_work.canonical_id)
@@ -582,8 +554,25 @@ class DiscoveryRunner:
                                         year=found_work.year)
                     excluded_by_year += 1
                     continue
-                candidate = self._candidate_from_work(found_work, parent, direction)
                 existing = candidates.get(found_work.canonical_id)
+                # Keyword check happens before a candidate is admitted, so papers that do
+                # not match never use level capacity or count toward the paper limits.
+                # A paper already admitted (or already rejected) at this level is not re-checked.
+                if expression is not None and existing is None:
+                    if found_work.canonical_id in keyword_rejected:
+                        continue
+                    match = expression.match(
+                        found_work.title, found_work.abstract, self.settings.keyword_min_abstract_words,
+                    )
+                    keyword_delta["checked"] += 1
+                    keyword_delta[match.status] += 1
+                    if match.status == "rejected":
+                        keyword_rejected.add(found_work.canonical_id)
+                        excluded_by_keyword += 1
+                        self._add_exclusion(run, "keyword_mismatch", found_work.canonical_id,
+                                            level=depth + 1)
+                        continue
+                candidate = self._candidate_from_work(found_work, parent, direction)
                 if existing:
                     existing.merge(candidate)
                 elif len(candidates) < level_candidate_limit:
@@ -610,7 +599,18 @@ class DiscoveryRunner:
                         by_direction[direction] = int(by_direction.get(direction) or 0) + len(found)
                         excluded_by_direction = seed_result.setdefault("excluded_by_year_by_direction", {})
                         excluded_by_direction[direction] = int(excluded_by_direction.get(direction) or 0) + excluded_by_year
+                        if expression is not None:
+                            seed_result["excluded_by_keyword"] = int(
+                                seed_result.get("excluded_by_keyword") or 0
+                            ) + excluded_by_keyword
                 self._publish_seed_diagnostics(run, checkpoint.get("seed_results", []))
+            if expression is not None:
+                self._record_keyword_level(run, expression, depth + 1, keyword_delta)
+                if excluded_by_keyword:
+                    counters = loads(run.counters_json, {})
+                    counters["keyword_excluded"] = int(counters.get("keyword_excluded") or 0) + excluded_by_keyword
+                    run.counters_json = dumps(counters)
+                checkpoint["keyword_rejected"] = sorted(keyword_rejected)
             checkpoint["candidates"] = {key: value.to_checkpoint() for key, value in candidates.items()}
             checkpoint["operation_index"] = operation_index + 1
             self._set_level_progress(run, checkpoint["depth"] + 1, operation_index + 1, len(operations))
@@ -728,7 +728,7 @@ class DiscoveryRunner:
             "direction_index": 0, "operation_index": 0,
             "retrieval_order": "direction_first", "candidates": {}, "retrievals": [],
             "stage": "collecting", "ordered_candidates": [], "schedule_index": 0,
-            "next_frontier": [],
+            "next_frontier": [], "keyword_rejected": [],
             "highest_completed_level": depth,
         })
         run.checkpoint_json = dumps(checkpoint)
@@ -769,24 +769,28 @@ class DiscoveryRunner:
         session.commit()
 
     def _annotate(self, session, run: RunRecord) -> None:
+        """Tag every retained paper with the keyword terms it mentions."""
         run.phase = "annotating"
         session.commit()
-        config = loads(run.config_json, {})
+        expression = self._keyword_expression(loads(run.config_json, {}))
         papers = session.scalars(select(PaperRecord).where(PaperRecord.run_id == run.id)).all()
-        annotator = self._topic_annotator()
-        results, metadata = annotator.annotate(
-            [{"title": paper.title, "abstract": paper.abstract} for paper in papers], config["topics"]
-        )
-        for paper, result in zip(papers, results):
-            paper.topics_json = dumps(result["topics"])
-            paper.relevance_scores_json = dumps(result["scores"])
-            paper.classification_status = result["status"]
-        coverage = loads(run.coverage_json, {})
-        coverage["topic_annotation"] = metadata
-        if metadata["backend"].startswith("local-hash"):
-            self._add_warning(run, "embedding_fallback",
-                              "Sentence-transformer model unavailable; deterministic local fallback used.")
-        run.coverage_json = dumps(coverage)
+        retained = {"matched": 0, "unchecked": 0, "seed": 0, "rejected": 0}
+        for paper in papers:
+            if expression is None:
+                paper.topics_json, paper.relevance_scores_json = "[]", "{}"
+                paper.classification_status = "unfiltered"
+                continue
+            match = expression.match(paper.title, paper.abstract, self.settings.keyword_min_abstract_words)
+            paper.topics_json = dumps(match.matched_terms)
+            paper.relevance_scores_json = dumps({
+                term: 1.0 if term in match.fields else 0.0 for term in expression.terms
+            })
+            paper.classification_status = "seed" if paper.is_seed else match.status
+            retained[paper.classification_status] += 1
+        if expression is not None:
+            coverage = loads(run.coverage_json, {})
+            self._keyword_coverage(coverage, expression)["retained_by_status"] = retained
+            run.coverage_json = dumps(coverage)
         session.commit()
 
     def _finalize(self, session, run: RunRecord, reason: str | None) -> None:

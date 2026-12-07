@@ -5,6 +5,13 @@ import type { RunSummary, TopicSearchResponse } from '../../types'
 
 type Props = { onCreated: (run: RunSummary) => void }
 
+// Split pasted seeds on new lines, commas, semicolons or spaces.
+// Links and IDs never contain spaces, so a space always means "next seed".
+// "doi: 10.x/..." is joined first so the space after "doi:" is kept together.
+export function parseSeeds(text: string): string[] {
+  const joined = text.replace(/\b(doi|arxiv):\s+/gi, '$1:')
+  return [...new Set(joined.split(/[\s,;]+/).map((value) => value.trim()).filter(Boolean))]
+}
 export function StudyConfiguration({ onCreated }: Props) {
   const [mode, setMode] = useState<'seeds' | 'topic'>('seeds')
   const [seeds, setSeeds] = useState('')
@@ -29,7 +36,7 @@ export function StudyConfiguration({ onCreated }: Props) {
     setSubmitting(true)
     try {
       const seedList = mode === 'seeds'
-        ? seeds.split(/\n|,/).map((value) => value.trim()).filter(Boolean)
+                ? parseSeeds(seeds)
         : (topicResults?.papers ?? []).filter((paper) => selectedResults.includes(paper.id)).map((paper) => paper.openalex_id ? `https://openalex.org/${paper.openalex_id}` : paper.doi ? `https://doi.org/${paper.doi}` : paper.id)
       if (!seedList.length) throw new Error('Select at least one paper to use as a seed')
       const topicList = topics.split(/\n|,/).map((value) => value.trim()).filter(Boolean)
@@ -86,6 +93,15 @@ export function StudyConfiguration({ onCreated }: Props) {
         <div><span>02</span><p><strong>Transparent coverage</strong>Every provider limit and incomplete frontier stays visible.</p></div>
         <div><span>03</span><p><strong>Reproducible</strong>Export canonical papers, citations, provenance, and run metadata.</p></div>
       </div>
+            <div className="how-to">
+        <h3>How to use it</h3>
+        <ol>
+          <li><strong>Add seed papers.</strong> Paste one or more DOIs, arXiv links or OpenAlex IDs, one per line, or switch to <em>Search by topic</em> and pick papers from the results.</li>
+          <li><strong>Set guiding topics and years.</strong> Topics only tag the results; they don't limit the search. Seeds published outside the year range are skipped.</li>
+          <li><strong>Begin discovery.</strong> Start with level 1. You can run deeper levels later from the Discovery page.</li>
+          <li><strong>Explore and export.</strong> Click papers in the graph or list, filter with topic logic, then download CSV, JSON or GraphML.</li>
+        </ol>
+      </div>
     </section>
     <section className="form-panel surface">
       <div><p className="step-label">Study configuration</p><h2>Define your starting point</h2></div>
@@ -95,6 +111,7 @@ export function StudyConfiguration({ onCreated }: Props) {
           <label>Seed papers <span>one or more</span>
             <textarea value={seeds} onChange={(e) => setSeeds(e.target.value)} rows={5}
               placeholder={'One DOI, OpenAlex ID, arXiv ID, or URL per line\n10.1038/s41586-023-...\nhttps://arxiv.org/abs/...'} required />
+                          {seeds.trim() && <small className="seed-count">{parseSeeds(seeds).length} seed {parseSeeds(seeds).length === 1 ? 'paper' : 'papers'} detected</small>}
           </label>
           <label className="pdf-seed">Or add a paper PDF <span>processed by local GROBID</span>
             <input type="file" accept="application/pdf,.pdf" onChange={(event) => addPdf(event.target.files?.[0])} />

@@ -14,6 +14,8 @@ export function GraphCanvas({ papers, citations, selected, onSelect, topicMatche
   const container = useRef<HTMLDivElement>(null)
   const instance = useRef<Core | null>(null)
   const [layoutMode, setLayoutMode] = useState<'layers' | 'force' | 'grid'>('layers')
+    const onSelectRef = useRef(onSelect)
+  useEffect(() => { onSelectRef.current = onSelect }, [onSelect])
   useEffect(() => {
     if (!container.current) return
     const ids = new Set(papers.map((paper) => paper.id))
@@ -61,12 +63,12 @@ export function GraphCanvas({ papers, citations, selected, onSelect, topicMatche
       maxZoom: 4,
       wheelSensitivity: 0.22,
     })
-    cy.on('tap', 'node', (event) => onSelect(event.target.id()))
+        cy.on('tap', 'node', (event) => onSelectRef.current(event.target.id()))
     cy.on('mouseover', 'node', (event) => event.target.addClass('hovered'))
     cy.on('mouseout', 'node', (event) => event.target.removeClass('hovered'))
     instance.current = cy
     return () => cy.destroy()
-  }, [papers, citations, onSelect, layoutMode])
+  }, [papers, citations, layoutMode])
   useEffect(() => {
     const cy = instance.current
     if (!cy) return

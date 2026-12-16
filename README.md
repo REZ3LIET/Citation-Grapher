@@ -12,10 +12,10 @@
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/graph-dark.png">
-  <img src="docs/images/graph-light.png" alt="An interactive citation graph of 166 papers around one orange seed paper, with a search box, keyword buttons and a sorted list of papers with their years and citation counts" width="900">
+  <img src="docs/images/graph-light.png" alt="An interactive citation graph of 281 papers around one orange seed paper, with a search box, keyword buttons and a sorted list of papers with their years and citation counts" width="900">
 </picture>
 
-<sub>A real result. One paper in, 331 papers checked, 166 in the graph, 1,500 citations mapped. The search took a few seconds.</sub>
+<sub>A real result. One paper in, 548 papers checked, 281 in the graph, 2,671 citations mapped. The search took 14 seconds.</sub>
 
 </div>
 
@@ -96,13 +96,13 @@ Shortened and reworded, with the numbers from the graph pictured above.
 >
 > **You:** `(unlearning, attribution) AND ((llm, large language model) NOT (vlm, mllm))`, 2020 to 2026, level 1, limit 500.
 >
-> **Agent:** I checked 331 papers. The graph has 166: your starting paper and 165 others. The papers cited most within it are:
+> **Agent:** I checked 548 papers. The graph has 281: your starting paper and 280 others. The papers cited most within it are:
 >
-> 1. *Negative Preference Optimization* (2024), cited by 105 papers here
-> 2. *Rethinking machine unlearning for large language models* (2025), 96
-> 3. *Who's Harry Potter? Approximate Unlearning in LLMs* (2023), 91
+> 1. *Negative Preference Optimization* (2024), cited by 189 papers here
+> 2. *Rethinking machine unlearning for large language models* (2025), 150
+> 3. *The WMDP Benchmark* (2024), 147
 >
-> Two things to know: your paper has 653 citing papers, and I collected the 300 with the most citations. Also, 10 papers have no usable abstract, so they are kept but marked as unchecked.
+> Two things to know: at least 688 papers cite yours, and I collected 517 of them. Also, 9 papers have no usable abstract, so they are kept but marked as unchecked.
 >
 > **You:** Make a grid of privacy and copyright against benchmarks and attacks.
 >
@@ -110,8 +110,8 @@ Shortened and reworded, with the numbers from the graph pictured above.
 >
 > | | Benchmark | Attack |
 > |---|---|---|
-> | **Privacy** | 26 | 16 |
-> | **Copyright** | 22 | 7 |
+> | **Privacy** | 47 | 24 |
+> | **Copyright** | 34 | 13 |
 >
 > One more paper fits privacy and attack by its title, but your keywords left it out. Not all papers citing yours were collected, so a low number here doesn't prove that little exists.
 >
@@ -172,7 +172,9 @@ Each search has its own folder inside `citation-grapher-out/`:
 |---|---|
 | Searches are free and need no API key or extra account | Without a key, everyone on your network shares a small daily allowance |
 | Your keywords decide what stays, and you can review every paper they left out | Keywords are matched with titles and abstracts, not the full text, so a narrow filter can miss relevant papers |
-| Follows citations in both directions, up to 3 steps | Collects at most 300 citing papers for each paper, most cited first, so very new papers can be left out |
+| Follows citations in both directions, up to 3 steps | Collects at most 600 citing papers for each starting paper, and 300 for papers at deeper levels |
+| Asks two databases who cites your starting papers, and shows where they differ | The second one is slow at times, so a search with many starting papers takes longer |
+| Repeating a search with other keywords on the same day takes seconds and almost no allowance | Answers are up to a day old, unless you ask for a fresh search |
 | Asks when a title is unclear instead of guessing | Needs an AI agent and Python, and has been tested only with Claude Code |
 | Shows how much of each starting paper's citations was collected | No citation database is complete, so a missing link doesn't prove that there is none |
 | PDFs are read on your computer, and the files are not sent to the paper databases | If the tool can't identify a PDF, your agent may read its first page |
@@ -196,7 +198,7 @@ flowchart LR
     E --> G["Graph, report<br/>and answers"]
 ```
 
-The data comes from [OpenAlex](https://openalex.org), [arXiv](https://arxiv.org), the [ACL Anthology](https://aclanthology.org) and [Semantic Scholar](https://www.semanticscholar.org). Every link in the graph is a citation found in one of them. Keywords only filter papers; they never create links.
+The data comes from [OpenAlex](https://openalex.org), [arXiv](https://arxiv.org), the [ACL Anthology](https://aclanthology.org) and [Semantic Scholar](https://www.semanticscholar.org). Every link in the graph is a citation found in at least one of them. Keywords only filter papers; they never create links.
 
 ## Contributing
 

@@ -96,7 +96,7 @@ Level 1 from a few seeds usually takes under a minute. For level 2 or 3, or more
 citation-grapher status --json
 ```
 
-Other options: `--direction forward` (only papers that cite the seeds) or `backward` (only papers the seeds cite), `--max-papers` (default 1000, the hard end of a run), `--name`. If the user already mentioned a library or reading list of their own, add `--known my-library.bib` to mark what is new to them.
+Other options: `--direction forward` (only papers that cite the seeds) or `backward` (only papers the seeds cite), `--max-papers` (default 1000, the hard end of a run), `--name`. If the user already mentioned a library or reading list of their own, add `--known my-library.bib` to mark what is new to them. Answers of the databases are reused for 24 hours, so trying another filter is quick; add `--fresh` only if the user wants the newest papers.
 
 | Exit code | `state` | What to do |
 |---|---|---|
@@ -121,7 +121,7 @@ Read `REPORT.md` from `files`. Tell the user, briefly:
 
 - how many papers were kept, checked and rejected. Kept = seeds + matched + unchecked. In `keyword_counts`, `found_again` papers were already in the graph, and `versions_merged` are second versions of a kept paper. If `papers_not_added` is there, that many more were found but left out by the limit;
 - the papers closest to the seeds and the most-cited ones within the graph, with their years and citation counts, and any pattern you see;
-- what is missing, and how well each seed was searched (the table "How well this was searched", all rows in `coverage.csv`);
+- what is missing, and how well each seed was searched (the table "How well this was searched", all rows in `coverage.csv`). Both OpenAlex and Semantic Scholar were asked about the seeds. If the user wants to rely on a citation that only one of them reports ("Where the two databases differ"), suggest checking it in the paper;
 - rejected papers that seem to belong to the topic. Read the top of the list below. If their titles share a word that the filter lacks, suggest a wider filter;
 - pairs under "Duplicates" in the report that may be the same paper. The tool does not merge those;
 - the full path of `graph.html`, which opens in any browser without a connection.

@@ -35,7 +35,7 @@ def paper(identifier, *, seed=False, level=1, directions=(), cited=0, **fields):
 
 
 def edge(source, target):
-    return {"source": source, "target": target}
+    return {"source": source, "target": target, "reported_by": ["openalex"]}
 
 
 def test_layers_put_cited_work_left_and_citing_work_right():
@@ -81,7 +81,10 @@ def hostile_graph():
               paper("U", status="unchecked", cited=1, title=HOSTILE)]
     return {"run": run, "layers": [], "papers": papers, "citations": [edge("S", "U")], "possible_duplicates": [], "your_list": {"new": 1, "already_yours": 0, "not_in_graph": [HOSTILE],
                                                        "unclear": [{"entry": HOSTILE, "reason": "x"}]},
-            "coverage": [{"id": "S", "title": HOSTILE, "seed": True, "level": 0, "citing": {"collected": 1, "known": 2, "note": "cut off"}, "references": None}],
+            "coverage": [{"id": "S", "title": HOSTILE, "seed": True, "level": 0, "citing": {"collected": 1, "known": 2, "note": "cut off"}, "references": None,
+                          "databases": {"openalex": {"collected": 1, "known": 1}, "semantic_scholar": {"collected": 1, "complete": True},
+                                        "both": 0, "only_openalex": 1, "only_semantic_scholar": 0}}],
+            "databases": ["OpenAlex"],
             "rejected": [{"id": "R", "title": HOSTILE, "authors": [HOSTILE], "year": 2024, "url": None, "cited_total": None,
                           "reason": "keywords", "level": 1, "seed_links": 1, "links": 1}]}
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections import Counter
+from datetime import datetime
 
 from sqlalchemy import func, select
 
@@ -24,6 +25,7 @@ LIMITATION_TEXT = {
     "provider_failure": "Some lookups failed.",
     "provider_retrieval_failure": "Some lookups failed.",
     "provider_fallback": "A lookup failed at OpenAlex; a backup source with fewer results was used.",
+    "second_source_incomplete": "Semantic Scholar, the second source for starting papers, did not answer completely.",
     "provider_retrieval_unsupported": "Some papers have no citation data in the database.",
     "bibliography_resolution_incomplete": "Some reference-list entries could not be identified.",
     "level_processing_error": "The run stopped on an unexpected error.",
@@ -92,6 +94,9 @@ def describe(store: RunStore, *, busy: bool | None = None) -> dict:
         "keyword_counts": keyword.get("levels", []),
         "levels_done": run.coverage.get("highest_completed_level", 0),
         "requests_used": run.counters.get("provider_requests", 0),
+        "answers_reused": run.counters.get("answers_reused", 0),
+        "oldest_answer": (datetime.fromtimestamp(run.counters["oldest_answer"]).astimezone().isoformat(timespec="minutes")
+                          if run.counters.get("oldest_answer") else None),
         "seed_problems": [
             {"input": item["input"], "status": item["status"], "year": item.get("publication_year"),
              "error": item.get("error")}

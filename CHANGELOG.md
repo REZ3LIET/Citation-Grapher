@@ -368,6 +368,75 @@ the reference list of the citing paper.
 edit. The README was checked in light, dark and narrow widths. An older run was
 rebuilt from a copy.
 
+### Step 18 — IDs looked up together, and lost answers fixed (2026-12-16)
+
+**Why:** a list of 82 papers needed 82 lookups, twice.
+
+**Changed**
+- Lists and seeds with 5 or more IDs are looked up in batches of up to 100. 50 arXiv IDs
+  now take 1 second instead of 6, with the same result.
+- arXiv papers are requested together, with the 3 seconds between requests that arXiv
+  asks for. A run did not keep to that before.
+- List requests ask only for the fields that are used, which makes them a third smaller.
+
+**Fixed:** OpenAlex returns many arXiv papers under their published DOI. When a reference
+list was read from arXiv, those answers were thrown away. In a live check, 35 of 38
+references now have OpenAlex data instead of 25, with 11 requests instead of 21.
+
+**Tests:** 8 new. Live, 12 IDs gave the same data in a batch and one by one.
+
+### Step 19 — Answers reused for a day (2026-12-16)
+
+**Changed**
+- New `providers/cache.py` saves answers of OpenAlex and the arXiv API for 24 hours.
+  New `--fresh` on `resolve` and `run`, and `citation-grapher cache [--clear]`.
+- Semantic Scholar's answers are not saved, because its terms do not say whether that is
+  allowed.
+
+**Tests:** 12 new in `test_cache.py`, for example a damaged file, two searches at once,
+and a check that the API key never reaches the file.
+
+### Step 20 — OpenAlex and Semantic Scholar combined for starting papers (2026-12-16)
+
+**Why:** neither database is complete. OpenAlex lists were cut off after the 300
+best-cited papers, so new papers were left out.
+
+**Changed**
+- Both databases are asked who cites a starting paper, with at most 600 papers in all.
+  New `discovery/combine.py`. Deeper levels work as before.
+- Semantic Scholar is read with 1,000 papers per request instead of 100.
+- `REPORT.md` shows where the two databases differ, and which data was used.
+  `coverage.csv` has five new columns, and `graph.json` (now format 3) names the
+  databases for every citation. Older results need `citation-grapher render`.
+
+**Tests:** 16 new, mostly in `test_combine.py`. **Gate:** 332 passed, also in a clean
+Python 3.10 install before the last small fix.
+
+**Live run** with the sample paper and the same settings as before:
+
+| | Before | Now |
+|---|---|---|
+| Papers checked | 331 | 548 |
+| Papers in the graph | 166 | 281 |
+| Citations | 1,500 | 2,671 |
+| Time | 12 s | 14 s |
+
+- Of the 119 new papers, 117 are from 2025 and 2026.
+- 4 earlier papers are now rejected: they had no abstract, and the abstract from
+  Semantic Scholar does not match the keywords.
+- 20 citations that only one database reports were checked in the papers, 10 from each
+  database. All 20 are real.
+- A second search with another filter took 5 seconds and one request.
+- A search with 12 starting papers took 75 seconds and 65 requests. Of 4,919 citations,
+  4,884 are in the reference list of the citing paper; the other 35 are those that only
+  Semantic Scholar reports.
+
+### Step 21 — Skill and documentation for steps 18 to 20 (2026-12-16)
+
+`SKILL.md`, the references, `README.md` (numbers and pictures, too), `DOCUMENTATION.md`,
+`CLAUDE.md` and `TODO.md` follow these changes. From `TODO.md`, matching keywords in the
+full text was dropped.
+
 ## simplify_search
 
 Goal of this branch:

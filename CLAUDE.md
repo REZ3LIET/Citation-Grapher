@@ -25,9 +25,11 @@ uv venv && uv pip install -e '.[dev]'
 - `core/store.py`: one folder and one `state.db` per run, with a format number (`SCHEMA_VERSION`) and a file lock. `core/workspace.py` names and finds run folders.
 - `core/runner.py`: `DiscoveryRunner(settings, sessions, on_progress).execute(run_id)` drives a run through its phases (`resolving → collecting_frontier → scheduling_frontier → [awaiting_continue] → completing_edges → annotating → exporting → completed | completed_partial | failed`). All progress is JSON text on `RunRecord` (`*_json`, via `loads`/`dumps`), so every step must be restart-safe and resume from `checkpoint_json`. The caller holds the lock.
 - `core/runs.py`: create, continue, expand, stop. Refusals raise `RunStateError`. `core/key.py`: where the optional OpenAlex key is kept. `core/status.py`: the short description of a run that agents read. `core/known.py`: the user's own papers (`known.json` in the run folder), matched without requests.
+- `discovery/combine.py`: citing papers of a seed from OpenAlex and Semantic Scholar together, with `raw["reported_by"]`. Deeper levels use Semantic Scholar only as the backup.
+- `providers/cache.py`: saved answers of OpenAlex and the arXiv API, reused for a day. A problem with the file must never stop a search.
 - `discovery/versions.py`: the one rule for versions of the same paper, shared by the resolver and the runner.
 - `discovery/scheduler.py`: candidate merging, deterministic order (best cited, newest, ID) and round-robin across seeds.
-- `providers/openalex.py`: despite its name, the main provider facade: OpenAlex, arXiv HTML bibliographies, ACL Anthology and the Semantic Scholar fallback. Every request goes through `consume_request`, which charges the run's budget. `providers/arxiv.py`: arXiv title search and lookup.
+- `providers/openalex.py`: despite its name, the main provider facade: OpenAlex, arXiv HTML bibliographies, ACL Anthology and Semantic Scholar. Every request goes through `consume_request`, which charges the run's budget. `providers/arxiv.py`: arXiv title search and lookup.
 - `topics/keywords.py`: the only implementation of the keyword grammar.
 - `exports/writer.py`: `citations.csv`, GraphML and metadata. `ranking.py`: the only definition of the sort orders. `render/`: `graph.json` (raise `FORMAT` when its shape changes), `tables.py` (`papers.csv`, `rejected.csv`, `coverage.csv`), `graph.html` (assets in `render/assets/`, Cytoscape is vendored) and `REPORT.md`. `query.py`: questions and the category grid, from `graph.json` only.
 
@@ -38,6 +40,9 @@ uv venv && uv pip install -e '.[dev]'
 - The year range is a hard filter at every level. Dropped papers are recorded as exclusions.
 - Canonical ID precedence: normalized DOI > `openalex:` ID > arXiv DOI > `acl:` ID > conservative title, author and year match.
 - Versions are merged only with the same normalized title and a shared author, before they count toward a limit. Near matches are listed, never merged. The first version keeps its ID, and edges of every version go to it.
+- Every citation keeps the databases that report it (`Candidate.sources`, then `providers` in its provenance). A paper missing from a list that was cut off is no disagreement.
+- Never save Semantic Scholar answers, errors or the key in the cache. Never mix new and saved pages of one list.
+- OpenAlex may return an arXiv paper under its published DOI: match answers by arXiv ID, too.
 - Each `Candidate.links` entry keeps its own parent and direction. Never combine a candidate's parents with its directions: that creates reversed citations.
 - Papers already in the graph are counted as `found_again` only, so kept = seeds + matched + unchecked when no limit was reached.
 - Levels are processed and checkpointed one at a time (max 3). With direction `both`, forward lookups come first.

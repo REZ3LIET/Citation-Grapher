@@ -383,12 +383,12 @@ def test_backward_retains_all_five_and_uses_native_arxiv_fallback(monkeypatch):
         # still a resolved identity and the question mark must not abort BFS.
         return httpx.Response(400, json={"error": "invalid search punctuation"})
 
-    monkeypatch.setattr("citation_grapher.providers.arxiv.resolve_arxiv", lambda value, consume: (
-        consume() or {
+    monkeypatch.setattr("citation_grapher.providers.arxiv.resolve_arxiv_many", lambda ids, consume, **_options: (
+        consume() or {value: {
             "arxiv_id": value, "title": "DeepSeek-R1: Incentivizing Reasoning Capability in LLMs via Reinforcement Learning",
             "authors": ["DeepSeek-AI"], "year": 2025, "abstract": "Reasoning model",
             "url": f"https://arxiv.org/abs/{value}",
-        }
+        } for value in ids}
     ))
     client = OpenAlexClient("https://api.test", transport=httpx.MockTransport(handler), max_retries=0)
     seed = parse_work(payload("WSEED", 2026, 0))
@@ -471,3 +471,153 @@ def test_all_versions_of_a_paper_are_looked_up_in_one_request():
     found, report = client.forward(work, 2020, 2026, 3, 600, lambda: None)
     assert [item.openalex_id for item in found] == ["W9"] and report["known_total"] == 1
     assert len(filters) == 1 and filters[0].startswith("cites:W1|W7,")
+
+
+def record(identifier, doi, arxiv=None, title="A Paper"):
+    item = payload(identifier)
+    item.update({"doi": f"https://doi.org/{doi}", "title": title,
+                 "ids": {"arxiv": f"https://arxiv.org/abs/{arxiv}"} if arxiv else {}})
+    return item
+
+
+PUBLISHED = record("W1", "10.52202/079017-3346", "2310.10683", "Unlearning")  # kept under its published DOI
+PREPRINT = record("W2", "10.48550/arxiv.2310.02238", "2310.02238", "Harry Potter")
+JOURNAL = record("W3", "10.1038/s42256-025-00985-0", title="Rethinking")
+
+
+def batch_client(*records, fail=False):
+    asked = []
+
+    def handler(request):
+        if request.url.path != "/works":
+            asked.append("single")
+            return httpx.Response(200, json=JOURNAL)
+        kind, _, values = request.url.params["filter"].partition(":")
+        values = values.split("|")
+        asked.append(len(values))
+        if fail:
+            return httpx.Response(500)
+        assert "select" in request.url.params
+        if kind == "openalex_id":
+            found = [item for item in records if item["id"].rsplit("/", 1)[-1] in values]
+        else:
+            found = [item for item in records if item["doi"].removeprefix("https://doi.org/") in values
+                     or "10.48550/arxiv." + item["ids"].get("arxiv", "").rsplit("/", 1)[-1] in values]
+        return httpx.Response(200, json={"results": found})
+    return OpenAlexClient("https://api.test", transport=httpx.MockTransport(handler), max_retries=0), asked
+
+
+def test_many_ids_are_resolved_together_like_single_ones():
+    client, asked = batch_client(PUBLISHED, PREPRINT, JOURNAL)
+    values = ["https://arxiv.org/abs/2310.10683v2", "arXiv:2310.02238", "10.1038/S42256-025-00985-0", "W3",
+              "https://doi.org/10.52202/079017-3346", "2401.99999", "https://aclanthology.org/2025.x-1.1/"]
+    found = client.resolve_many(values, lambda: None)
+    assert asked == [5, 1]  # DOIs (two for the first paper), then OpenAlex IDs
+    assert {value: work.openalex_id for value, work in found.items()} == {
+        values[0]: "W1", values[1]: "W2", values[2]: "W3", "W3": "W3", values[4]: "W1"}
+    first = found[values[0]]
+    assert (first.canonical_id, first.arxiv_id) == ("doi:10.52202/079017-3346", "2310.10683")
+    assert first.resolution_method == "provider_identifier:arxiv_doi"
+    assert first is not found[values[4]]  # a run may change one of them
+
+
+def test_an_unclear_or_failed_batch_leaves_the_papers_to_single_lookups():
+    twin = record("W9", "10.1/other", "2310.10683")
+    client, _asked = batch_client(PUBLISHED, twin)
+    assert client.resolve_many(["2310.10683"], lambda: None) == {}
+    client, asked = batch_client(PUBLISHED, fail=True)
+    assert client.resolve_many([f"10.1000/{number}" for number in range(250)], lambda: None) == {}
+    assert asked == [100]
+
+
+def test_references_known_under_their_published_doi_keep_their_openalex_data(monkeypatch):
+    html = "".join(
+        f'<li id="bib.bib{number}"><span class="ltx_bibblock">Ada Author. 2024.</span>'
+        f'<span class="ltx_bibblock"><a href="{url}">Cited {number}</a></span></li>'
+        for number, url in enumerate(("https://arxiv.org/abs/2310.10683", "https://arxiv.org/abs/2501.00001",
+                                      "https://arxiv.org/abs/2501.00002", "https://arxiv.org/abs/2501.99999"), 1))
+    batches = []
+
+    def at_arxiv(ids, consume, **_options):
+        consume()
+        batches.append(ids)
+        return {value: {"arxiv_id": value, "title": f"Only arXiv {value}", "authors": ["Ada Author"], "year": 2025,
+                        "abstract": "", "url": f"https://arxiv.org/abs/{value}"} for value in ids[:2]}
+    monkeypatch.setattr("citation_grapher.providers.arxiv.resolve_arxiv_many", at_arxiv)
+    client, _asked = batch_client(PUBLISHED)
+    openalex = client.client._transport.handler
+    client.client = httpx.Client(base_url="https://api.test", transport=httpx.MockTransport(
+        lambda request: httpx.Response(200, text=html) if request.url.host == "arxiv.org" else openalex(request)))
+    seed = parse_work(payload("WSEED"))
+    seed.arxiv_id, seed.referenced_works = "2604.15847", []
+    works, report = client.backward(seed, 50, lambda: None)
+    assert works[0].openalex_id == "W1" and works[0].canonical_id == "doi:10.52202/079017-3346"
+    assert batches == [["2501.00001", "2501.00002", "2501.99999"]]  # one request, not three
+    assert [work.arxiv_id for work in works[1:3]] == ["2501.00001", "2501.00002"]
+    assert report["unresolved"] == 1 and report["provisional"] == 1 and not report["failed"]
+
+
+def scholar_client(pages, fail_at=None, status=429, **options):
+    """Semantic Scholar with the given pages of (number, year, citations)."""
+    asked = []
+
+    def handler(request):
+        assert request.url.host == "api.semanticscholar.org" and request.url.params["limit"] == "1000"
+        offset = int(request.url.params["offset"])
+        asked.append(offset)
+        if len(asked) == fail_at:
+            return httpx.Response(status)
+        page = offset // 1000
+        data = [{"citingPaper": {"paperId": str(number), "title": f"Paper {number}", "externalIds": None, "authors": [],
+                                 "year": year, "citationCount": cited}} for number, year, cited in pages[page]]
+        more = {"next": offset + 1000} if page + 1 < len(pages) else {}
+        return httpx.Response(200, json={"data": [*data, {"citingPaper": {"paperId": None}}], **more})
+    return OpenAlexClient("https://api.test", transport=httpx.MockTransport(handler), **options), asked
+
+
+def test_semantic_scholar_backup_reads_pages_and_keeps_the_best_cited():
+    pages = [[(1, 2026, 0), (2, 2025, 5)], [(3, 2024, 50), (4, 1999, 900)], [(5, None, 7), (6, 2024, 2)]]
+    seed = parse_work(payload())
+    seed.openalex_id = None
+    client, asked = scholar_client(pages)
+    works, report = client.forward(seed, 2020, 2026, 3, 3, lambda: None)
+    assert asked == [0, 1000, 2000]
+    assert [work.title for work in works] == ["Paper 3", "Paper 2", "Paper 6"]
+    assert report["capped"] and report["excluded_by_year_at_provider"] == 2
+    client, asked = scholar_client(pages)
+    works, report = client.forward(seed, 2020, 2026, 1, 600, lambda: None)
+    assert asked == [0] and len(works) == 2 and report["capped"]
+
+
+def test_semantic_scholar_keeps_earlier_pages_and_waits_longer_when_refused():
+    waits = []
+    client, asked = scholar_client([[(1, 2025, 1)], [(2, 2025, 1)]], fail_at=2, max_retries=0)
+    works, report = client.semantic_scholar_citing(parse_work(payload()), 3, lambda: None)
+    assert len(works) == 1 and (report["capped"], report["failed"], report["reason"]) == (True, False, "later_page_failed")
+    client, asked = scholar_client([[(1, 2025, 1)]], fail_at=1, sleeper=waits.append)
+    works, report = client.semantic_scholar_citing(parse_work(payload()), 3, lambda: None)
+    assert len(works) == 1 and asked == [0, 0] and waits == [2.0]
+
+
+def test_semantic_scholar_requests_keep_a_distance(monkeypatch):
+    waits = []
+    monkeypatch.setattr("citation_grapher.providers.openalex.SEMANTIC_SCHOLAR_SECONDS_BETWEEN", 1.0)
+    client, _asked = scholar_client([[(1, 2025, 1)], [(2, 2025, 1)]], sleeper=waits.append)
+    client.semantic_scholar_citing(parse_work(payload()), 3, lambda: None)
+    assert len(waits) == 1 and 0.5 < waits[0] <= 1
+
+
+def test_a_paper_that_semantic_scholar_does_not_have_is_no_failure():
+    client, _asked = scholar_client([[]], fail_at=1, status=404)
+    works, report = client.semantic_scholar_citing(parse_work(payload()), 3, lambda: None)
+    assert works == [] and report["unsupported"] and not report.get("failed")
+
+
+def test_ids_that_were_asked_for_are_not_asked_for_again():
+    client, asked = batch_client(PUBLISHED)
+    for _ in range(2):
+        found, failed = client.lookup_many(["arxiv:2310.10683", "10.1000/unknown"], lambda: None)
+        assert list(found) == ["arxiv:2310.10683"] and not failed
+    assert asked == [2]
+    broken, _asked = batch_client(fail=True)
+    assert broken.lookup_many(["10.1000/x"], lambda: None) == ({}, True)

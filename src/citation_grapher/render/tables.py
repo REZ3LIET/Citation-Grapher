@@ -27,6 +27,13 @@ def _write(path: Path, columns: list[str], rows: list[list]) -> None:
     write_atomic(path, text.getvalue())
 
 
+def _databases(value: dict | None) -> list:
+    if value is None:
+        return [None] * 5
+    return [value["openalex"]["collected"], value["semantic_scholar"]["collected"], value["both"],
+            value["only_openalex"], value["only_semantic_scholar"]]
+
+
 def write_tables(run_dir: Path, graph: dict) -> None:
     _write(run_dir / "papers.csv", [
         "title", "authors", "year", "citations_total", "citations_in_graph", "seed_links", "you_have_it", "is_seed", "level",
@@ -48,7 +55,9 @@ def write_tables(run_dir: Path, graph: dict) -> None:
     _write(run_dir / "coverage.csv", [
         "title", "paper_id", "is_seed", "level", "citing_papers_collected", "citing_papers_known", "citing_papers_note",
         "references_collected", "references_known", "references_note",
+        "citing_openalex", "citing_semantic_scholar", "citing_in_both", "citing_only_openalex", "citing_only_semantic_scholar",
     ], [[
         item["title"], item["id"], item["seed"], item["level"],
         *(item[side][key] if item[side] else None for side in ("citing", "references") for key in ("collected", "known", "note")),
+        *_databases(item["databases"]),
     ] for item in graph["coverage"]])

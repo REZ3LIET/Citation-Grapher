@@ -27,6 +27,7 @@ PAPERS = {"10.1/unlearning": UNLEARNING, "arxiv:2310.10683": UNLEARNING, "10.555
 
 class Database:
     limited = False
+    asked = []
 
     def __init__(self, *_args, **_kwargs):
         pass
@@ -36,7 +37,13 @@ class Database:
 
     def resolve(self, value, consume):
         consume()
+        Database.asked.append(value)
         return PAPERS.get(value)
+
+    def resolve_many(self, values, consume):
+        consume()
+        Database.asked.append(len(values))
+        return {value: PAPERS[value] for value in values if value in PAPERS and value != "W2"}
 
     def search_titles(self, title, _limit, consume):
         consume()
@@ -51,11 +58,10 @@ class Database:
 
 @pytest.fixture(autouse=True)
 def offline(monkeypatch, tmp_path):
-    Database.limited = False
+    Database.limited, Database.asked = False, []
     monkeypatch.setattr(resolver_module, "OpenAlexClient", Database)
-    monkeypatch.setattr(resolver_module, "search_arxiv_titles", lambda _title, _limit, consume, _timeout: consume() or [])
-    monkeypatch.setattr(resolver_module, "resolve_arxiv", lambda _value, consume, _timeout: consume())
-    monkeypatch.setattr(resolver_module, "ARXIV_SECONDS_BETWEEN_REQUESTS", 0)
+    monkeypatch.setattr(resolver_module, "search_arxiv_titles", lambda _title, _limit, consume, _timeout, **_options: consume() or [])
+    monkeypatch.setattr(resolver_module, "resolve_arxiv", lambda _value, consume, _timeout, **_options: consume())
     monkeypatch.chdir(tmp_path)
 
 
@@ -255,3 +261,18 @@ def test_arxiv_link_column_keeps_urls(tmp_path):
     (tmp_path / "list.csv").write_text("arXiv Link\nhttps://arxiv.org/abs/2310.10683\narxiv.org/abs/2310.10683\n2310.10683\n")
     assert [item.identifiers for item in read_list(tmp_path / "list.csv")] == [
         ["https://arxiv.org/abs/2310.10683"], ["https://arxiv.org/abs/2310.10683"], ["arxiv:2310.10683"]]
+
+
+def test_a_list_of_ids_is_looked_up_together_and_missing_ones_again(tmp_path):
+    (tmp_path / "four.txt").write_text("https://arxiv.org/abs/2310.10683\n10.5555/cited\nW2\nAttention Is All You Need\n")
+    (tmp_path / "five.txt").write_text("https://arxiv.org/abs/2310.10683\n10.5555/cited\nW2\narxiv:2310.10683\n10.9999/none\n")
+    few = resolve("four.txt")
+    assert Database.asked == ["https://arxiv.org/abs/2310.10683", "10.5555/cited", "W2"]  # single lookups are free
+    Database.asked = []
+    many = resolve("five.txt")
+    assert Database.asked == [5, "W2", "10.9999/none"]
+    assert [paper["title"] for paper in many["papers"]] == [paper["title"] for paper in few["papers"]]
+    assert [entry["input"] for entry in many["unresolved"]] == ["10.9999/none"]
+    Database.asked = []
+    resolve("https://arxiv.org/abs/2310.10683", "10.5555/cited", "W2", "arxiv:2310.10683", "10.9999/none")
+    assert Database.asked[0] == 5  # also without a file

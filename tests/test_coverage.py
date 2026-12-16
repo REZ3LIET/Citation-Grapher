@@ -28,6 +28,7 @@ class World:
     papers: dict = {}
     links: list = []
     calls: list = []
+    seeds_asked: list = []
     resolved: dict = {}
 
     def __init__(self, *_args, **_kwargs):
@@ -38,7 +39,13 @@ class World:
 
     def resolve(self, value, consume):
         consume()
+        self.seeds_asked.append(value)
         return copy.deepcopy(self.papers.get(value))
+
+    def resolve_many(self, values, consume):
+        consume()
+        self.seeds_asked.append(tuple(values))
+        return {value: copy.deepcopy(self.papers[value]) for value in values if value in self.papers}
 
     def answer(self, identifiers):
         found = [copy.deepcopy(self.papers[item]) for item in dict.fromkeys(identifiers)]
@@ -58,6 +65,9 @@ class World:
         self.calls.append(("forward", tuple(self.ids(paper))))
         return self.answer(citing for citing, cited in self.links if cited in self.ids(paper))
 
+    def semantic_scholar_citing(self, _paper, _pages, _consume):
+        return [], {"provider": "semantic_scholar", "retrieved": 0, "unsupported": True}
+
 
 @pytest.fixture
 def search(monkeypatch, tmp_path, capsys):
@@ -66,7 +76,7 @@ def search(monkeypatch, tmp_path, capsys):
 
     def run(papers, links, *options, seeds=("W1",), base=World, command=None):
         world = type("ThisWorld", (base,), {
-            "papers": {item.openalex_id: item for item in papers}, "links": links, "calls": []})
+            "papers": {item.openalex_id: item for item in papers}, "links": links, "calls": [], "seeds_asked": []})
         monkeypatch.setattr(runner_module, "OpenAlexClient", world)
         argv = command or ["run", "--seeds", *seeds, "--keywords", "unlearning", "--from", "2020", "--to", "2026"]
         code = main([*argv, *options, "--json"])
@@ -553,3 +563,11 @@ def test_grid_says_when_the_search_was_cut_short_or_old(search, capsys):
     main(["render"])
     main(["grid", "--row", "A=agent"])
     assert "1 rejected paper could not be compared" in capsys.readouterr().out
+
+
+def test_many_seeds_are_looked_up_together_and_missing_ones_again(search):
+    papers = [work(f"W{number}", f"Unlearning {number}", authors=(f"Author {number}",)) for number in range(1, 7)]
+    seeds = tuple(item.openalex_id for item in papers)
+    code, status, graph = search(papers, [("W1", "W2")], "--direction", "backward", seeds=(*seeds, "W9"))
+    assert search.world.seeds_asked == [(*seeds, "W9"), "W9"]
+    assert status["seeds"] == 6 and [item["input"] for item in status["seed_problems"]] == ["W9"]

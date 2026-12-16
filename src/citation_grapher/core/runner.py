@@ -8,13 +8,17 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 
 from .config import Settings
+from ..discovery.combine import citing_from_both
 from ..discovery.scheduler import Candidate, schedule_balanced
 from ..discovery.versions import KnownPapers, merge_version
 from ..exports import export_run
 from ..models import CitationRecord, PaperRecord, RunRecord
 from ..providers import OpenAlexClient, ProviderBudgetExceeded, ProviderRateLimited, Work
-from ..providers.arxiv import resolve_arxiv
+from ..providers.arxiv import arxiv_work, resolve_arxiv
+from ..providers.cache import AnswerCache
 from ..topics import KeywordExpression, parse_expression
+
+BATCH_FROM = 5  # single ID lookups are free at OpenAlex, so a batch only pays off in time
 
 
 class RunFailure(RuntimeError):
@@ -60,6 +64,7 @@ class DiscoveryRunner:
         self.settings = settings
         self.sessions = sessions
         self.on_progress = on_progress or (lambda _run: None)
+        self.cache: AnswerCache | None = None
 
     def _limits(self, config: dict) -> tuple[int, int]:
         """The run's own pause and maximum, both in retained papers. A pause of 0 means never."""
@@ -150,6 +155,14 @@ class DiscoveryRunner:
         counters["provider_requests"] = used + 1
         run.counters_json = dumps(counters)
         session.commit()  # request budget is durable before network activity
+
+    @staticmethod
+    def _count_reused(session, run: RunRecord, saved_at: float) -> None:
+        counters = loads(run.counters_json, {})
+        counters["answers_reused"] = counters.get("answers_reused", 0) + 1
+        counters["oldest_answer"] = min(saved_at, counters.get("oldest_answer", saved_at))
+        run.counters_json = dumps(counters)
+        session.commit()
 
     @staticmethod
     def _set_level_progress(run: RunRecord, level: int, done: int, total: int) -> None:
@@ -287,12 +300,15 @@ class DiscoveryRunner:
         start_index = checkpoint.get("seed_index", 0)
         run.phase = "resolving"
         session.commit()
+        waiting = config["seeds"][start_index:]
+        together = (provider.resolve_many(waiting, lambda: self._consume_request(session, run))
+                    if len(waiting) >= BATCH_FROM else {})
         for index in range(start_index, len(config["seeds"])):
             seed = config["seeds"][index]
             work = None
             error = None
             try:
-                work = provider.resolve(seed, lambda: self._consume_request(session, run))
+                work = together.get(seed) or provider.resolve(seed, lambda: self._consume_request(session, run))
             except ProviderBudgetExceeded:
                 raise
             except ProviderRateLimited as exc:
@@ -310,16 +326,9 @@ class DiscoveryRunner:
                 error = f"{type(exc).__name__}: {exc}"
             if work is None:
                 try:
-                    fallback = resolve_arxiv(seed, lambda: self._consume_request(session, run))
+                    fallback = resolve_arxiv(seed, lambda: self._consume_request(session, run), cache=self.cache)
                     if fallback:
-                        work = Work(
-                            canonical_id=f"doi:10.48550/arxiv.{fallback['arxiv_id'].lower()}", openalex_id=None,
-                            doi=f"10.48550/arxiv.{fallback['arxiv_id'].lower()}",
-                            arxiv_id=fallback["arxiv_id"], title=fallback["title"],
-                            authors=fallback["authors"], year=fallback["year"], venue="arXiv",
-                            abstract=fallback["abstract"], url=fallback["url"], citation_count=None,
-                            resolution_method="provider_identifier:arxiv_api",
-                        )
+                        work = arxiv_work(fallback, "provider_identifier:arxiv_api")
                         error = None
                 except ProviderBudgetExceeded:
                     raise
@@ -413,14 +422,16 @@ class DiscoveryRunner:
 
     def _candidate_from_work(self, work: Work, parent: PaperRecord, direction: str) -> Candidate:
         provenance = loads(parent.provenance_json, {})
-        provider = work.raw.get("provider") or ("openalex" if work.openalex_id else "unknown")
+        databases = set(work.raw.get("reported_by") or [
+            work.raw.get("provider") or ("openalex" if work.openalex_id else "unknown")])
         return Candidate(
             work=work,
             parents={parent.canonical_id},
             directions={direction},
             links={(parent.canonical_id, direction)},
             frontiers=set(provenance.get("frontiers", [])),
-            providers={provider},
+            providers=databases,
+            sources={(parent.canonical_id, direction): set(databases)},
         )
 
     def _take_abstract(self, expression, work: Work, other: Work, counts: dict) -> None:
@@ -523,12 +534,16 @@ class DiscoveryRunner:
                         lambda: self._consume_request(session, run),
                     )
                 else:
-                    found, report = provider.forward(
+                    question = (
                         work, config["min_year"], config["max_year"],
                         self.settings.max_pages_per_query,
                         self.settings.max_candidates_per_parent_direction,
                         lambda: self._consume_request(session, run),
                     )
+                    # Seeds matter most, so both databases are asked about them. Elsewhere the second
+                    # one, which is slow without a key, is only the backup.
+                    found, report = (citing_from_both(provider, *question) if parent.is_seed
+                                     else provider.forward(*question))
             except ProviderBudgetExceeded:
                 self._mark_incomplete(run, "run_request_budget", parent=parent.canonical_id,
                                       direction=direction)
@@ -567,6 +582,9 @@ class DiscoveryRunner:
                 self._mark_incomplete(run, "provider_retrieval_failure", **limitation_details)
             elif report.get("fallback_from") and report["provider_attempts"][0].get("failed"):
                 self._mark_incomplete(run, "provider_fallback", **limitation_details)
+            if report.get("second_source_incomplete"):
+                self._mark_incomplete(run, "second_source_incomplete", parent=parent.canonical_id,
+                                      provider_reason=report["second_source_incomplete"])
             if report.get("unresolved"):
                 self._mark_incomplete(run, "bibliography_resolution_incomplete", **limitation_details)
                 self._add_warning(
@@ -691,12 +709,17 @@ class DiscoveryRunner:
     def _add_edge(self, session, run_id: str, citing: str, cited: str, provenance: dict) -> None:
         if citing == cited:
             return
-        exists = session.scalar(select(CitationRecord.id).where(
+        existing = session.scalar(select(CitationRecord).where(
             CitationRecord.run_id == run_id,
             CitationRecord.citing_paper_id == citing,
             CitationRecord.cited_paper_id == cited,
         ))
-        if not exists:
+        if existing:  # another lookup reports the same citation
+            own = loads(existing.provenance_json, {})
+            databases = sorted({*own.get("providers", []), *provenance["providers"]})
+            if databases != own.get("providers"):
+                existing.provenance_json = dumps({**own, "providers": databases})
+        else:
             session.add(CitationRecord(
                 run_id=run_id, citing_paper_id=citing, cited_paper_id=cited,
                 provenance_json=dumps(provenance), retrieval_date=date.today().isoformat(),
@@ -760,13 +783,14 @@ class DiscoveryRunner:
                     contributions[frontier] = contributions.get(frontier, 0) + 1
                 run.counters_json = dumps(counters)
             for parent_id, direction in sorted(candidate.links):
+                databases = sorted(candidate.sources.get((parent_id, direction), candidate.providers))
                 if direction == "backward":
                     self._add_edge(session, run.id, parent_id, paper.canonical_id,
-                                   {"providers": sorted(candidate.providers), "stage": "discovery",
+                                   {"providers": databases, "stage": "discovery",
                                     "evidence": "source_bibliography"})
                 else:
                     self._add_edge(session, run.id, paper.canonical_id, parent_id,
-                                   {"providers": sorted(candidate.providers), "stage": "discovery"})
+                                   {"providers": databases, "stage": "discovery"})
             checkpoint["schedule_index"] = index + 1
             checkpoint["next_frontier"] = next_frontier
             run.checkpoint_json = dumps(checkpoint)
@@ -826,7 +850,7 @@ class DiscoveryRunner:
             for target in dict.fromkeys(by_openalex.get(ref.rsplit("/", 1)[-1]) for ref in references):
                 if target in paper_ids:
                     self._add_edge(session, run.id, paper.canonical_id, target,
-                                   {"provider": "openalex", "stage": "edge_completion"})
+                                   {"providers": ["openalex"], "stage": "edge_completion"})
         session.commit()
         edges = session.scalars(select(CitationRecord).where(CitationRecord.run_id == run.id)).all()
         incoming: dict[str, int] = {}
@@ -904,13 +928,18 @@ class DiscoveryRunner:
             run = session.get(RunRecord, run_id)
             if not run or run.phase in {"awaiting_continue", "completed", "completed_partial", "failed"}:
                 return
+            self.cache = AnswerCache(
+                self.settings.cache_hours, self.settings.cache_max_mb,
+                since=loads(run.config_json, {}).get("answers_since", 0.0),
+                on_reuse=lambda saved_at: self._count_reused(session, run, saved_at),
+            )
             provider = OpenAlexClient(
                 self.settings.openalex_base_url,
                 self.settings.request_timeout_seconds,
                 max_retries=self.settings.provider_max_retries,
                 retry_base_seconds=self.settings.provider_retry_base_seconds,
                 retry_max_seconds=self.settings.provider_retry_max_seconds,
-                api_key=self.settings.openalex_api_key,
+                api_key=self.settings.openalex_api_key, cache=self.cache,
             )
             try:
                 checkpoint = loads(run.checkpoint_json, {})
@@ -935,4 +964,5 @@ class DiscoveryRunner:
                         checkpoint = self._schedule_frontier(session, run, checkpoint)
             finally:
                 provider.close()
+                self.cache.close()
 

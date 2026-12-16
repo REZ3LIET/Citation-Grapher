@@ -132,7 +132,7 @@ def test_rate_limited_seed_resolution_uses_arxiv_fallback(monkeypatch, tmp_path)
     Base.metadata.create_all(engine)
     sessions = sessionmaker(bind=engine, expire_on_commit=False)
     monkeypatch.setattr(runner_module, "OpenAlexClient", RateLimitedSeedProvider)
-    monkeypatch.setattr(runner_module, "resolve_arxiv", lambda _seed, consume: (
+    monkeypatch.setattr(runner_module, "resolve_arxiv", lambda _seed, consume, **_options: (
         consume() or {"arxiv_id": "2501.12345", "title": "Fallback paper",
                       "authors": ["Ada"], "year": 2025, "abstract": "Abstract",
                       "url": "https://arxiv.org/abs/2501.12345"}

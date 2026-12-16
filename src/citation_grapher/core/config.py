@@ -22,6 +22,9 @@ class Settings(BaseSettings):
     # Abstracts shorter than this cannot be checked against the keyword filter; such
     # papers are kept and labelled "unchecked".
     keyword_min_abstract_words: int = 20
+    # Answers of OpenAlex and arXiv are reused for this long; 0 turns that off. See providers/cache.py.
+    cache_hours: float = 24.0
+    cache_max_mb: float = 500.0
     request_timeout_seconds: float = 20.0
     provider_max_retries: int = 3
     provider_retry_base_seconds: float = 0.5

@@ -15,7 +15,10 @@ from .layout import assign_layers, place
 
 
 KIND = "citation-grapher-graph"
-FORMAT = 2
+FORMAT = 3
+
+DATABASES = {"openalex": "OpenAlex", "semantic_scholar": "Semantic Scholar", "arxiv": "arXiv",
+             "source_bibliography": "arXiv", "acl_anthology": "ACL Anthology"}
 
 
 REJECTED_FOR = {"keyword_mismatch": "keywords", "outside_year_range": "years", "missing_year": "no year"}
@@ -53,14 +56,16 @@ def _coverage(attempts: list[dict], papers: list[dict]) -> list[dict]:
         if paper is None:
             continue
         row = rows.setdefault(paper["id"], {"id": paper["id"], "title": paper["title"], "seed": paper["seed"],
-                                            "level": paper["level"], "citing": None, "references": None})
+                                            "level": paper["level"], "citing": None, "references": None,
+                                            "databases": None})
         known, collected = attempt.get("known_total"), attempt.get("retrieved") or 0
-        fallback = attempt.get("fallback_from")
+        fallback = attempt.get("fallback_from") and not attempt.get("by_database")
         note = ("lookup failed" if attempt.get("failed") else "no data in the databases" if attempt.get("unsupported")
                 else "backup source" if fallback else "cut off" if attempt.get("capped")
                 else "some entries not identified" if known and collected < known else None)
         row["citing" if attempt["direction"] == "forward" else "references"] = {
             "collected": collected, "known": known, "note": note}
+        row["databases"] = attempt.get("by_database") or row["databases"]
 
     def share(side):
         if side is None:
@@ -115,7 +120,13 @@ def build_graph(store: RunStore, status: dict) -> dict:
             "cited_total": record.provider_citation_count,
             "cited_in_graph": record.internal_in_count, "cites_in_graph": record.internal_out_count,
         })
-    citations = [{"source": edge.citing_paper_id, "target": edge.cited_paper_id} for edge in edges]
+    citations, used = [], set()
+    for edge in edges:
+        provenance = loads(edge.provenance_json, {})
+        # Runs of older versions have one "provider" for citations between kept papers.
+        databases = provenance.get("providers") or [name for name in (provenance.get("provider"),) if name]
+        used.update(databases)
+        citations.append({"source": edge.citing_paper_id, "target": edge.cited_paper_id, "reported_by": databases})
     own_list = known.mark(papers, known.load(store.run_dir))
     layers = assign_layers(papers, citations)
     positions, headings = place(papers, layers)
@@ -131,6 +142,7 @@ def build_graph(store: RunStore, status: dict) -> dict:
         "kind": KIND, "format": FORMAT,
         "note": "Each citation points from the citing paper (source) to the cited paper (target).",
         "run": {key: value for key, value in status.items() if key not in skip},
+        "databases": sorted({DATABASES[name] for name in used if name in DATABASES}) or ["OpenAlex"],
         "layers": headings, "papers": papers, "citations": citations,
         "rejected": _rejected(exclusions, papers), "coverage": _coverage(coverage.get("retrieval_attempts", []), papers),
         "your_list": own_list,

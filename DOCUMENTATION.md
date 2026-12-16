@@ -67,6 +67,7 @@ ambiguous or unresolved. Repeated papers are merged.
 | `grid` | Count papers per pair of the user's own categories |
 | `render` | Rebuild the page, the report and `graph.json` |
 | `key` | Show or set where the optional OpenAlex key is kept |
+| `cache` | Show or remove the saved answers of the paper databases |
 | `install`, `uninstall` | Add or remove the skill |
 
 Every command accepts `--json`. Results go to stdout and progress to stderr.
@@ -90,8 +91,13 @@ Every command accepts `--json`. Results go to stdout and progress to stderr.
 - **arXiv** supplies seeds and titles that OpenAlex does not have, and reference
   lists from arXiv HTML pages when OpenAlex has none.
 - **ACL Anthology** pages supply metadata for ACL URLs.
-- **Semantic Scholar** is the backup for citing papers when OpenAlex fails or has
-  none. It returns at most 100 per lookup.
+- **Semantic Scholar** is the second source for papers that cite a seed (section 3.4),
+  and the backup when OpenAlex fails or has none. It lists up to 1,000 papers per
+  request, newest first. Without a key, it often refuses the first try.
+
+IDs are looked up in batches of up to 100. OpenAlex may keep an arXiv paper under its
+published DOI, so answers are matched by the arXiv ID, too. Whatever a batch does not
+find is looked up on its own.
 
 ### 3.1 OpenAlex key (optional)
 
@@ -110,6 +116,30 @@ with a message instead of going on without it.
 Throttled requests are retried a limited number of times. If a later page of a
 citation list fails, the earlier pages are kept. When a failed OpenAlex lookup is
 replaced by the backup, the run reports it (`provider_fallback`).
+
+### 3.3 Saved answers
+
+Answers of OpenAlex and the arXiv API are saved in `~/.cache/citation-grapher/` and
+reused for 24 hours, by all searches. They use no allowance and do not count toward
+the request limit. `--fresh` on `resolve` and `run` asks again, `cache --clear` removes
+them, and `CITATION_GRAPHER_CACHE_HOURS` changes the time (0 = off). The report says
+how many answers were reused and from when the oldest one is.
+
+Not saved: errors, the API key, arXiv papers' web pages, and Semantic Scholar's
+answers, because its terms do not say whether that is allowed. If the file cannot be
+used, the search goes on without it.
+
+### 3.4 Two databases for the seeds
+
+For each seed, both databases are asked who cites it. The lists are matched by ID, or by
+title and a shared author. The OpenAlex record is kept, and a missing abstract is taken
+from Semantic Scholar. Papers that only Semantic Scholar lists are looked up in OpenAlex
+for their reference lists. If that list names the seed, both databases agree.
+
+A seed gets at most 600 citing papers: up to 300 from OpenAlex, then the best cited of
+the others. Every citation keeps the databases that report it. The report shows where
+they differ, but never calls a paper missing from a list that was cut off. If Semantic
+Scholar does not answer, the OpenAlex papers stay and the report says so.
 
 ## 4. Paper identity and citation integrity
 
@@ -394,7 +424,8 @@ Settings are environment variables that start with `CITATION_GRAPHER_`; the fiel
 are in `core/config.py`. The tool does not read `.env` files.
 
 Only IDs, titles and citation lookups are sent to the paper databases, plus the
-OpenAlex key if there is one (section 3.1). PDFs, lists,
+OpenAlex key if there is one (section 3.1). Saved answers (section 3.3) stay on the
+computer, too. PDFs, lists,
 keywords and results stay on the computer.
 
 ## 10. Known limitations
@@ -404,7 +435,7 @@ keywords and results stay on the computer.
 - Versions of a paper with different titles are not merged.
 - Keywords are compared with titles and abstracts, not the full text.
 - Web pages other than the supported ones cannot be resolved by URL.
-- OpenAlex and Semantic Scholar citing papers are not combined.
+- Semantic Scholar is asked about seeds only, and its reference lists are not used.
 - Codex and other agents are not tested yet.
 
 `TODO.md` lists planned work.

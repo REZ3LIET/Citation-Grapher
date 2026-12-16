@@ -15,6 +15,8 @@ class Candidate:
     # (parent, direction) for each lookup that found this paper. The direction belongs to its parent:
     # a paper that cites one parent and is cited by another has two links, not four.
     links: set[tuple[str, str]] = field(default_factory=set)
+    # For each link, the databases that report it.
+    sources: dict[tuple[str, str], set[str]] = field(default_factory=dict)
 
     @property
     def sort_key(self) -> tuple:
@@ -29,6 +31,8 @@ class Candidate:
         self.frontiers.update(other.frontiers)
         self.providers.update(other.providers)
         self.links.update(other.links)
+        for link, databases in other.sources.items():
+            self.sources[link] = self.sources.get(link, set()) | databases
 
     def to_checkpoint(self) -> dict:
         evidence = {
@@ -62,6 +66,7 @@ class Candidate:
             "frontiers": sorted(self.frontiers),
             "providers": sorted(self.providers),
             "links": sorted(self.links),
+            "sources": [[*link, sorted(self.sources[link])] for link in sorted(self.sources)],
         }
 
     @classmethod
@@ -74,6 +79,7 @@ class Candidate:
             links = set()  # an older run did not save which is which; a missing link beats an invented one
         return cls(
             links=links,
+            sources={(parent, direction): set(databases) for parent, direction, databases in value.get("sources", [])},
             work=Work(**value["work"]),
             parents=set(value["parents"]),
             directions=set(value["directions"]),

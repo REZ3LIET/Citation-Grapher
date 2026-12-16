@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import time
+
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
@@ -36,8 +38,11 @@ def summarize(run: RunRecord) -> RunSummary:
     )
 
 
-def create_run(session: Session, run_id: str, payload: RunCreate, settings: Settings) -> RunRecord:
+def create_run(session: Session, run_id: str, payload: RunCreate, settings: Settings, *, fresh: bool = False) -> RunRecord:
     config = payload.model_dump()
+    if fresh:
+        # A moment, not a switch: a resumed run can still use the answers that it has collected itself.
+        config["answers_since"] = time.time()
     config["collection_budgets"] = {
         "pages_per_query": settings.max_pages_per_query,
         "candidates_per_parent_direction": settings.max_candidates_per_parent_direction,

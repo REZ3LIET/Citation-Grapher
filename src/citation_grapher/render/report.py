@@ -42,22 +42,70 @@ def _searched(rows: list[dict], seeds: int) -> list[str]:
     if not own:
         return []
 
-    def side(value):
+    def side(value, at_least=""):
         if value is None:
             return "not searched"
-        text = f"{value['collected']:,} of {_number(value['known'])}"
+        text = f"{value['collected']:,} of {at_least}{_number(value['known'])}"
         if value["known"]:
             text += f" ({value['collected'] * 100 // value['known']}%)"
         return f"{text}, {value['note']}" if value["note"] else text
 
     lines = ["", "## How well this was searched", "",
-             "Citations collected out of those the database knows, least covered first. Where little was collected, "
+             "Citations collected out of those the databases know, least covered first. Where little was collected, "
              "a missing paper says nothing about the literature.", "",
              "| Starting paper | Papers that cite it | Papers it cites |", "|---|---|---|",
-             *[f"| {md(row['title'])} | {side(row['citing'])} | {side(row['references'])} |" for row in own[:20]]]
+             *[f"| {md(row['title'])} | {side(row['citing'], 'at least ' if row['databases'] else '')} | {side(row['references'])} |" for row in own[:20]]]
     if len(rows) > min(len(own), 20):
         lines += ["", f"All {len(rows)} papers that were followed are in `coverage.csv`."]
     return lines
+
+
+def _databases_differ(graph: dict) -> list[str]:
+    """Citations of starting papers that only one of the two databases reports."""
+    rows = [row for row in graph["coverage"] if row["seed"] and row["databases"]]
+    if not rows:
+        return []
+    whole = {row["id"] for row in rows if row["databases"]["semantic_scholar"]["complete"]}
+    compared = {row["id"] for row in rows}
+    by_id = {paper["id"]: paper for paper in graph["papers"]}
+    single = []
+    for edge in graph["citations"]:
+        paper, databases = by_id[edge["source"]], edge["reported_by"]
+        if edge["target"] in compared and not paper["seed"] and len(databases) == 1 and (
+                databases == ["semantic_scholar"] or (databases == ["openalex"] and edge["target"] in whole)):
+            single.append((paper, by_id[edge["target"]], databases[0]))
+    single.sort(key=lambda item: (item[2] != "semantic_scholar", -(item[0]["cited_total"] or 0), item[0]["title"]))
+    lines = ["", "## Where the two databases differ", "",
+             "OpenAlex and Semantic Scholar were both asked who cites the starting papers. Neither is complete, so a citation that "
+             "only one of them reports is usually real. Still, check it in the paper before you rely on it.", "",
+             "| Starting paper | In both | Only OpenAlex | Only Semantic Scholar |", "|---|---|---|---|"]
+    for row in rows[:20]:
+        data = row["databases"]
+        lines.append(f"| {md(row['title'])} | {data['both']} | "
+                     f"{'not compared, list cut off' if data['only_openalex'] is None else data['only_openalex']} | "
+                     f"{data['only_semantic_scholar']} |")
+    lines += ["", "These numbers include papers that your keywords left out."
+              + (f" `coverage.csv` has all {len(rows)} starting papers." if len(rows) > 20 else "")]
+    if single:
+        several = len(compared) > 1
+        shown = _one_source_sample(single)
+        lines += ["", f"{count(len(single), 'citation')} of this kind {'is' if len(single) == 1 else 'are'} in the graph"
+                  + (f". The best cited of them, {len(shown)} in all:" if len(single) > len(shown) else ":"), "",
+                  "| Paper | Year | Cited overall | Reported only by |" + (" Cites |" if several else ""),
+                  "|---|---|---|---|" + ("---|" if several else ""),
+                  *[f"| {md(paper['title'])} | **{paper['year']}** | **{_number(paper['cited_total'])}** | "
+                    f"{'Semantic Scholar' if database == 'semantic_scholar' else 'OpenAlex'} |"
+                    + (f" {md(target['title'])} |" if several else "") for paper, target, database in shown]]
+    return lines
+
+
+def _one_source_sample(single: list[tuple]) -> list[tuple]:
+    """Up to 15, from both databases when both have some."""
+    second = [item for item in single if item[2] == "semantic_scholar"]
+    first = [item for item in single if item[2] != "semantic_scholar"]
+    share = max(8, 15 - len(first))
+    chosen = second[:share]
+    return chosen + first[:15 - len(chosen)]
 
 
 def _left_out(rejected: list[dict], seeds: int) -> list[str]:
@@ -136,7 +184,11 @@ def build_report(graph: dict) -> str:
     lines += [
         f"- Years: {settings['from']} to {settings['to']}",
         f"- Levels: {run['levels_done']} of {settings['level']} completed, direction: {settings['direction']}",
-        f"- Checked {checked} papers; rejected {rejected} that do not match the keywords", "",
+        f"- Checked {checked} papers; rejected {rejected} that do not match the keywords",
+        f"- Data: {', '.join(graph['databases'])}",
+        *([f"- {count(run['answers_reused'], 'answer')} of the paper databases reused from earlier searches, the oldest "
+           f"from {run['oldest_answer'].replace('T', ' ')[:16]}. `--fresh` asks for everything again."]
+          if run.get("answers_reused") else []), "",
         "## Seeds", "", *[f"- {_line(paper)}" for paper in seeds], "",
     ]
     if len(seeds) > 1:
@@ -148,6 +200,7 @@ def build_report(graph: dict) -> str:
               *(_table(top, len(seeds)) if top else ["No found paper is cited by another paper here."])]
 
     lines += _searched(graph["coverage"], len(seeds))
+    lines += _databases_differ(graph)
     lines += _levels(run, papers, len(seeds))
     lines += _left_out(graph["rejected"], len(seeds))
     lines += _your_list(graph["your_list"])

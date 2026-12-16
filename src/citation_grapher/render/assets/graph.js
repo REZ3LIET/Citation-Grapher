@@ -49,6 +49,7 @@
   const run = graph.run;
   $('heading').textContent = seeds.length === 1 ? seeds[0].title : `${seeds[0].title} and ${plural(seeds.length - 1, 'more seed')}`;
   $('summary').textContent = `${plural(papers.length, 'paper')}, ${plural(graph.citations.length, 'citation')}. Keywords: ${run.settings.keywords || 'none'}`;
+  $('databases').textContent = `Data: ${graph.databases.join(', ')}.`;
   if (run.state === 'partial') {
     $('partial').hidden = false;
     const reasons = run.incomplete_because.map((item) => item.meaning);

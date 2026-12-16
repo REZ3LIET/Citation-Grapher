@@ -12,14 +12,15 @@ import httpx
 from ..core.config import Settings
 from ..discovery.versions import same_paper
 from ..providers import OpenAlexClient, ProviderBudgetExceeded, ProviderRateLimited, Work
-from ..providers.arxiv import resolve_arxiv, search_arxiv_titles
+from ..providers.arxiv import arxiv_work, resolve_arxiv, search_arxiv_titles
+from ..providers.cache import AnswerCache
 from ..providers.openalex import ACL_RE, ARXIV_RE, DOI_RE, OPENALEX_RE, normalized_text
 from .lists import LIST_SUFFIXES, Item, read_list
 from .pdfs import read_pdf, title_in_text
 
 
 CANDIDATES_SHOWN = 5
-ARXIV_SECONDS_BETWEEN_REQUESTS = 3.0  # requested by arXiv for its API
+BATCH_FROM = 5  # single ID lookups are free at OpenAlex, so a batch only pays off in time
 
 
 def is_identifier(value: str) -> bool:
@@ -49,39 +50,50 @@ def _card(work: Work, seed: str | None = None) -> dict:
 
 
 class InputResolver:
-    def __init__(self, settings: Settings, on_progress: Callable[[str], None] | None = None):
+    def __init__(self, settings: Settings, on_progress: Callable[[str], None] | None = None, fresh: bool = False):
         self.settings = settings
         self.on_progress = on_progress or (lambda _message: None)
         self.requests = 0
         self.columns_not_used: dict[str, list[str]] = {}
-        self._last_arxiv = 0.0
+        self._prefetched: dict[str, Work] = {}
+        self.reused = 0
+        self.cache = AnswerCache(settings.cache_hours, settings.cache_max_mb, since=time.time() if fresh else 0.0,
+                                 on_reuse=self._count_reused)
         self.client = OpenAlexClient(
             settings.openalex_base_url, settings.request_timeout_seconds,
             max_retries=settings.provider_max_retries,
             retry_base_seconds=settings.provider_retry_base_seconds,
             retry_max_seconds=settings.provider_retry_max_seconds,
-            api_key=settings.openalex_api_key,
+            api_key=settings.openalex_api_key, cache=self.cache,
         )
 
     def close(self) -> None:
         self.client.close()
+        self.cache.close()
+
+    def _count_reused(self, _saved_at: float) -> None:
+        self.reused += 1
 
     def _consume(self) -> None:
         if self.requests >= self.settings.max_provider_requests_per_run:
             raise ProviderBudgetExceeded("Request limit for one `resolve` call reached")
         self.requests += 1
 
-    def _consume_arxiv(self) -> None:
-        wait = self._last_arxiv + ARXIV_SECONDS_BETWEEN_REQUESTS - time.monotonic()
-        if wait > 0:
-            time.sleep(wait)
-        self._last_arxiv = time.monotonic()
-        self._consume()
-
     # --- single lookups --------------------------------------------------------------------
+
+    def prefetch(self, items: list[Item]) -> None:
+        """Look up the first ID of each entry together. What is not found here is looked up on its own."""
+        values = []
+        for item in items:
+            identifiers = [value for value in [*item.identifiers, item.title] if value and is_identifier(value)]
+            values += identifiers[:1]
+        if len(set(values)) >= BATCH_FROM:
+            self._prefetched |= self.client.resolve_many(values, self._consume)
 
     def by_identifier(self, value: str) -> tuple[Work | None, str | None]:
         """Returns the paper, or None and the reason."""
+        if value in self._prefetched:
+            return self._prefetched[value], None
         problem = None
         try:
             work = self.client.resolve(value, self._consume)
@@ -93,16 +105,12 @@ class InputResolver:
             problem = f"{type(exc).__name__}: {exc}"
         if ARXIV_RE.search(value.strip()):
             try:
-                found = resolve_arxiv(value, self._consume_arxiv, self.settings.request_timeout_seconds)
+                found = resolve_arxiv(value, self._consume, self.settings.request_timeout_seconds,
+                                      cache=self.cache)
             except Exception as exc:
                 return None, problem or f"arXiv: {type(exc).__name__}: {exc}"
             if found and found["title"]:
-                doi = f"10.48550/arxiv.{found['arxiv_id'].lower()}"
-                return Work(
-                    canonical_id=f"doi:{doi}", openalex_id=None, doi=doi, arxiv_id=found["arxiv_id"],
-                    title=found["title"], authors=found["authors"], year=found["year"], venue="arXiv",
-                    abstract=found["abstract"], url=found["url"], citation_count=None,
-                ), None
+                return arxiv_work(found), None
         return None, problem or "No paper with this ID was found"
 
     def by_title(self, title: str) -> dict:
@@ -133,7 +141,7 @@ class InputResolver:
         return self.client.search_titles(title, 10, self._consume)
 
     def _arxiv_titles(self, title: str) -> list[Work]:
-        return search_arxiv_titles(title, 5, self._consume_arxiv, self.settings.request_timeout_seconds)
+        return search_arxiv_titles(title, 5, self._consume, self.settings.request_timeout_seconds, cache=self.cache)
 
     @staticmethod
     def _merge_versions(works: list[Work]) -> list[Work]:
@@ -228,6 +236,7 @@ class InputResolver:
             items = read_list(path)
             if items[0].columns_not_used:
                 self.columns_not_used[path.name] = items[0].columns_not_used
+            self.prefetch(items)
             entries = []
             for number, item in enumerate(items, 1):
                 if number == 1 or number % 10 == 0:
@@ -249,11 +258,12 @@ class InputResolver:
             return {"status": "unresolved", "source": source, "input": source, "reason": str(exc)}
 
 
-def resolve_inputs(values: list[str], settings: Settings, on_progress=None) -> dict:
-    resolver = InputResolver(settings, on_progress)
+def resolve_inputs(values: list[str], settings: Settings, on_progress=None, fresh: bool = False) -> dict:
+    resolver = InputResolver(settings, on_progress, fresh)
     entries: list[dict] = []
     skipped: list[str] = []
     try:
+        resolver.prefetch([Item("input", title=value.strip()) for value in values])
         for value in values:
             if value.strip():
                 found, unread = resolver.value(value)
@@ -275,5 +285,5 @@ def resolve_inputs(values: list[str], settings: Settings, on_progress=None) -> d
         "files_not_read": skipped,
         "columns_not_used": resolver.columns_not_used,
         "seed_years": [min(years), max(years)] if years else None,
-        "requests_used": resolver.requests,
+        "requests_used": resolver.requests, "answers_reused": resolver.reused,
     }

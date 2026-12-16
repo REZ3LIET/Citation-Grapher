@@ -11,7 +11,11 @@ pipx install /path/to/Citation-Grapher
 
 **A problem with the OpenAlex key.** The search does not start if the saved key is missing or rejected. Ask the user for the right place (`citation-grapher key --from PLACE`), or go on without one (`citation-grapher key --none`). `--forget` makes the skill ask again. If the environment variable `CITATION_GRAPHER_OPENALEX_API_KEY` is set, it is used before the saved choice.
 
-**`provider_fallback`.** OpenAlex failed for a paper, and Semantic Scholar was used instead. It returns at most 100 citing papers per lookup, so the result is thinner.
+**`provider_fallback`.** OpenAlex failed for a paper, and Semantic Scholar was used instead. Its list differs from that of OpenAlex, and reference lists are missing for these papers.
+
+**`second_source_incomplete`.** Semantic Scholar did not answer completely for some starting papers, usually because too many people use it without a key. The OpenAlex papers are there. Running the same search again later is quick, because OpenAlex answers are reused for 24 hours.
+
+**New papers are missing.** Answers are reused for 24 hours. `--fresh` on `resolve` or `run` asks the databases again. `citation-grapher cache --clear` removes the saved answers.
 
 **`application_collection_budget`.** A paper has more citations than one lookup collects (the 300 best-cited citing papers by default). The user can raise this for a new run with the environment variable `CITATION_GRAPHER_MAX_PAGES_PER_QUERY` (100 papers per page, up to 600 papers).
 

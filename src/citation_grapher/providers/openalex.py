@@ -1,9 +1,12 @@
 from __future__ import annotations
 
+import json
 import re
 import time
 import unicodedata
-from dataclasses import dataclass, field
+import xml.etree.ElementTree as ET
+from collections.abc import Iterable
+from dataclasses import dataclass, field, replace
 from html.parser import HTMLParser
 from urllib.parse import quote
 
@@ -14,6 +17,16 @@ DOI_RE = re.compile(r"(?:https?://(?:dx\.)?doi\.org/|doi:\s*)?(10\.\d{4,9}/[-._;
 ARXIV_RE = re.compile(r"(?:https?://arxiv\.org/(?:abs|pdf)/|arxiv:\s*)?([a-z-]+/\d{7}|\d{4}\.\d{4,5})(?:v\d+)?(?:\.pdf)?$", re.I)
 OPENALEX_RE = re.compile(r"(?:https?://openalex\.org/)?(W\d+)$", re.I)
 ACL_RE = re.compile(r"https?://(?:www\.)?aclanthology\.org/([^/?#]+)/?", re.I)
+
+IDS_PER_REQUEST = 100
+SEMANTIC_SCHOLAR = "https://api.semanticscholar.org"
+SEMANTIC_SCHOLAR_PAGE = 1000
+# Without a key, all of its users share one limit, and the first try is often refused.
+SEMANTIC_SCHOLAR_SECONDS_BETWEEN = 1.0
+SEMANTIC_SCHOLAR_RETRY_SECONDS = 2.0
+# All that parse_work() reads. A list answer with only these fields is about a third smaller.
+WORK_FIELDS = ("id,doi,ids,title,authorships,publication_year,primary_location,abstract_inverted_index,"
+               "cited_by_count,referenced_works")
 
 
 class ProviderBudgetExceeded(RuntimeError):
@@ -189,6 +202,10 @@ def _abstract_from_inverted(index: dict | None) -> str | None:
     return " ".join(word for _, word in sorted(positioned)) or None
 
 
+def _batches(values: list[str]) -> list[list[str]]:
+    return [values[start : start + IDS_PER_REQUEST] for start in range(0, len(values), IDS_PER_REQUEST)]
+
+
 def _short_openalex_id(value: str | None) -> str | None:
     if not value:
         return None
@@ -271,15 +288,20 @@ class OpenAlexClient:
     def __init__(
         self, base_url: str, timeout: float = 20.0, transport=None, *,
         max_retries: int = 3, retry_base_seconds: float = 0.5,
-        retry_max_seconds: float = 8.0, sleeper=time.sleep, api_key=None,
+        retry_max_seconds: float = 8.0, sleeper=time.sleep, api_key=None, cache=None,
     ):
         self.max_retries = max_retries
         self.retry_base_seconds = retry_base_seconds
         self.retry_max_seconds = retry_max_seconds
         self.sleeper = sleeper
         self.api_key = api_key  # a pydantic SecretStr, so it cannot be printed by accident
+        self.base_url = base_url.rstrip("/")
+        self.cache = cache  # an AnswerCache, or None
+        self._last_shared = float("-inf")
+        self._looked_up: dict[str, Work | None] = {}
+        self.answer_was_saved = False  # whether the last answer came from there
         self.client = httpx.Client(
-            base_url=base_url.rstrip("/"),
+            base_url=self.base_url,
             timeout=timeout,
             transport=transport,
             headers={"User-Agent": "Citation-Grapher/0.2 (keyless literature discovery)"},
@@ -287,6 +309,8 @@ class OpenAlexClient:
 
     def close(self) -> None:
         self.client.close()
+        if self.cache:
+            self.cache.close()
 
     def _request(self, path: str, params: dict | None, consume_request) -> httpx.Response:
         # Relative paths are OpenAlex. Absolute URLs are other sites, which must not see the key.
@@ -294,8 +318,14 @@ class OpenAlexClient:
             {"Authorization": f"Bearer {self.api_key.get_secret_value()}"}
             if self.api_key and path.startswith("/") else None
         )
+        shared = path.startswith(SEMANTIC_SCHOLAR)
         for attempt in range(self.max_retries + 1):
             consume_request()
+            if shared:
+                wait = self._last_shared + SEMANTIC_SCHOLAR_SECONDS_BETWEEN - time.monotonic()
+                if wait > 0:
+                    self.sleeper(wait)
+                self._last_shared = time.monotonic()
             response = self.client.get(path, params=params, headers=headers)
             if response.status_code not in {429, 500, 502, 503, 504}:
                 response.raise_for_status()
@@ -304,7 +334,7 @@ class OpenAlexClient:
             try:
                 delay = float(retry_after)
             except ValueError:
-                delay = self.retry_base_seconds * (2 ** attempt)
+                delay = (SEMANTIC_SCHOLAR_RETRY_SECONDS if shared else self.retry_base_seconds) * (2 ** attempt)
             if response.status_code == 429 and (
                 delay > self.retry_max_seconds or attempt == self.max_retries
             ):
@@ -317,8 +347,18 @@ class OpenAlexClient:
             self.sleeper(min(max(0.0, delay), self.retry_max_seconds))
         raise RuntimeError("Provider retry loop ended unexpectedly")
 
-    def _get(self, path: str, params: dict | None, consume_request) -> dict:
-        return self._request(path, params, consume_request).json()
+    def _get(self, path: str, params: dict | None, consume_request, *, reuse: bool = True) -> dict:
+        """One JSON answer. A saved one uses no request; only OpenAlex answers are saved."""
+        cache = self.cache if path.startswith("/") else None
+        saved = cache.get(self.base_url + path, params) if cache and reuse else None
+        self.answer_was_saved = saved is not None
+        if saved is not None:
+            return json.loads(saved)
+        response = self._request(path, params, consume_request)
+        payload = response.json()
+        if cache:
+            cache.put(self.base_url + path, params, response.text)
+        return payload
 
     def resolve(self, value: str, consume_request) -> Work | None:
         cleaned = value.strip()
@@ -350,6 +390,71 @@ class OpenAlexClient:
                 return None
             raise
 
+    def _by_dois(self, dois: list[str], consume_request, method: str) -> dict[str, Work]:
+        """Papers by the DOI asked for, in one request for up to 100.
+
+        OpenAlex may keep an arXiv paper under its published DOI, so the arXiv ID in the record counts too.
+        """
+        # Commas and pipes are filter syntax.
+        asked = {doi for doi in (item.lower() for item in dois) if not re.search(r"[,|]", doi)}
+        if not asked:
+            return {}
+        payload = self._get("/works", {
+            "filter": f"doi:{'|'.join(sorted(asked))}", "select": WORK_FIELDS, "per-page": IDS_PER_REQUEST,
+        }, consume_request)
+        works = [parse_work(item, method) for item in payload.get("results") or []]
+        found = {work.doi: work for work in works if work.doi in asked}
+        by_arxiv: dict[str, list[Work]] = {}
+        for work in works:
+            if work.arxiv_id:
+                by_arxiv.setdefault(f"10.48550/arxiv.{work.arxiv_id.lower()}", []).append(work)
+        for doi, matches in by_arxiv.items():
+            if doi in asked and doi not in found and len(matches) == 1:
+                found[doi] = matches[0]
+        return found
+
+    def resolve_many(self, values: Iterable[str], consume_request) -> dict[str, Work]:
+        """The part of lookup_many() that callers need when they try the missing values on their own."""
+        return self.lookup_many(values, consume_request)[0]
+
+    def lookup_many(self, values: Iterable[str], consume_request) -> tuple[dict[str, Work], bool]:
+        """What resolve() returns for each value, with few requests.
+
+        Values that are missing from the result have to go through resolve(): other kinds of IDs, papers that
+        were not found, and batches that failed. The second result is True when a batch failed.
+        Values asked for before, also unknown ones, are not asked for again.
+        """
+        values = list(dict.fromkeys(values))
+        resolved = {value: replace(work) for value in values if (work := self._looked_up.get(value))}
+        waiting = [value for value in values if value not in self._looked_up]
+        dois: dict[str, list[tuple[str, str | None]]] = {}
+        identifiers: dict[str, list[str]] = {}
+        for value in waiting:
+            cleaned = value.strip()
+            if match := DOI_RE.search(cleaned):
+                dois.setdefault(match.group(1).lower(), []).append((value, None))
+            elif match := OPENALEX_RE.search(cleaned):
+                identifiers.setdefault(match.group(1).upper(), []).append(value)
+            elif match := ARXIV_RE.search(cleaned):
+                dois.setdefault(f"10.48550/arxiv.{match.group(1).lower()}", []).append((value, match.group(1)))
+        failed = False
+        try:
+            for batch in _batches(list(dois)):
+                for doi, work in self._by_dois(batch, consume_request, "provider_identifier:doi").items():
+                    for value, arxiv_id in dois[doi]:
+                        resolved[value] = replace(work) if arxiv_id is None else replace(
+                            work, arxiv_id=arxiv_id, resolution_method="provider_identifier:arxiv_doi")
+            for batch in _batches(list(identifiers)):
+                for work in self.works_by_ids(batch, consume_request):
+                    for value in identifiers.get(work.openalex_id, ()):
+                        resolved[value] = replace(work, resolution_method="provider_identifier:openalex")
+        except (httpx.HTTPError, ValueError, ProviderRateLimited, ProviderBudgetExceeded):
+            failed = True
+        else:
+            self._looked_up.update({value: None for value in waiting})
+        self._looked_up.update({value: replace(resolved[value]) for value in waiting if value in resolved})
+        return resolved, failed
+
     def _resolve_acl(self, url: str, anthology_id: str, consume_request) -> Work | None:
         response = self._request(url, None, consume_request)
         parser = _CitationMetaParser()
@@ -373,7 +478,7 @@ class OpenAlexClient:
             resolution_method="provider_identifier:acl_anthology",
         )
         try:
-            payload = self._get("/works", {"search": title, "per-page": 5}, consume_request)
+            payload = self._get("/works", {"search": title, "select": WORK_FIELDS, "per-page": 5}, consume_request)
         except (httpx.HTTPError, ProviderBudgetExceeded):
             return acl_work
         for result in payload.get("results") or []:
@@ -385,13 +490,10 @@ class OpenAlexClient:
 
     def works_by_ids(self, ids: list[str], consume_request) -> list[Work]:
         works: list[Work] = []
-        for start in range(0, len(ids), 50):
-            batch = [item for item in ids[start : start + 50] if item]
-            if not batch:
-                continue
+        for batch in _batches([item for item in ids if item]):
             payload = self._get(
                 "/works",
-                {"filter": f"openalex_id:{'|'.join(batch)}", "per-page": 100},
+                {"filter": f"openalex_id:{'|'.join(batch)}", "select": WORK_FIELDS, "per-page": IDS_PER_REQUEST},
                 consume_request,
             )
             works.extend(parse_work(item) for item in payload.get("results") or [])
@@ -400,7 +502,7 @@ class OpenAlexClient:
     def search_titles(self, title: str, limit: int, consume_request) -> list[Work]:
         # Commas, pipes and colons are filter syntax, and quotes or wildcards change the search.
         words = " ".join(re.sub(r"[,|:!\"&()*?~+]", " ", title).split())
-        payload = self._get("/works", {"filter": f"title.search:{words}", "per-page": limit}, consume_request)
+        payload = self._get("/works", {"filter": f"title.search:{words}", "select": WORK_FIELDS, "per-page": limit}, consume_request)
         return [parse_work(item, "title_search:openalex") for item in payload.get("results") or []]
 
     def backward(self, work: Work, limit: int, consume_request) -> tuple[list[Work], dict]:
@@ -438,23 +540,14 @@ class OpenAlexClient:
                 by_doi[doi.lower()] = reference
 
         resolved_positions: set[int] = set()
-        doi_values = list(by_doi)
-        for start in range(0, len(doi_values), 50):
+        for batch in _batches(list(by_doi)):
             try:
-                batch = doi_values[start : start + 50]
-                payload = self._get(
-                    "/works", {"filter": f"doi:{'|'.join(batch)}", "per-page": 100},
-                    consume_request,
-                )
-                for item in payload.get("results") or []:
-                    resolved = parse_work(item, "bibliography_identifier")
-                    if not resolved.doi or resolved.doi not in by_doi:
-                        continue
+                for doi, resolved in self._by_dois(batch, consume_request, "bibliography_identifier").items():
+                    reference = by_doi[doi]
+                    resolved_positions.add(reference["position"])
                     if resolved.canonical_id in seen or resolved.canonical_id == work.canonical_id:
                         continue
                     seen.add(resolved.canonical_id)
-                    reference = by_doi[resolved.doi]
-                    resolved_positions.add(reference["position"])
                     resolved.raw.setdefault("bibliography_evidence", {
                         "source_arxiv_id": work.arxiv_id,
                         "reference_position": reference["position"],
@@ -462,35 +555,38 @@ class OpenAlexClient:
                     })
                     works.append(resolved)
             except (httpx.HTTPError, ProviderBudgetExceeded, ProviderRateLimited):
-                lookup_failures += len(doi_values[start : start + 50])
+                lookup_failures += len(batch)
+
+        # An arXiv identifier is authoritative even when OpenAlex has not indexed the work.
+        from .arxiv import arxiv_work, resolve_arxiv_many
+
+        at_arxiv: dict[str, dict] = {}
+        arxiv_failed: set[str] = set()
+        for batch in _batches(list(dict.fromkeys(
+            reference["arxiv_id"].lower() for reference in limited
+            if reference.get("arxiv_id") and reference["position"] not in resolved_positions
+        ))):
+            try:
+                at_arxiv.update(resolve_arxiv_many(batch, consume_request, cache=self.cache))
+            except (httpx.HTTPError, ET.ParseError, ProviderBudgetExceeded):
+                arxiv_failed.update(batch)
 
         for reference in limited:
             if reference["position"] in resolved_positions:
                 continue
             resolved = None
             try:
-                # An arXiv identifier is authoritative even when OpenAlex has
-                # not indexed the work or maps the DOI incorrectly.
                 if reference.get("arxiv_id"):
-                    from .arxiv import resolve_arxiv
-
-                    metadata = resolve_arxiv(reference["arxiv_id"], consume_request)
+                    arxiv_id = reference["arxiv_id"].lower()
+                    lookup_failures += arxiv_id in arxiv_failed
+                    metadata = at_arxiv.get(arxiv_id)
                     if metadata and metadata.get("year") is not None:
-                        arxiv_id = metadata["arxiv_id"]
-                        doi = f"10.48550/arxiv.{arxiv_id.lower()}"
-                        resolved = Work(
-                            canonical_id=f"doi:{doi}", openalex_id=None, doi=doi,
-                            arxiv_id=arxiv_id, title=metadata["title"],
-                            authors=metadata["authors"], year=metadata["year"],
-                            venue="arXiv", abstract=metadata["abstract"], url=metadata["url"],
-                            citation_count=None, raw={"provider": "arxiv"},
-                            resolution_method="bibliography_identifier:arxiv_api",
-                        )
+                        resolved = arxiv_work(metadata, "bibliography_identifier:arxiv_api")
                 elif reference.get("url") and ACL_RE.fullmatch(reference["url"]):
                     resolved = self.resolve(reference["url"], consume_request)
                 elif reference.get("title"):
                     search = self._get(
-                        "/works", {"search.exact": reference["title"], "per-page": 5}, consume_request
+                        "/works", {"search.exact": reference["title"], "select": WORK_FIELDS, "per-page": 5}, consume_request
                     )
                     payload = next((
                         item for item in search.get("results") or []
@@ -589,7 +685,7 @@ class OpenAlexClient:
             return works, openalex_report
 
         semantic_works, semantic_report = self._forward_semantic_scholar(
-            work, min_year, max_year, candidate_limit, consume_request,
+            work, min_year, max_year, max_pages, candidate_limit, consume_request,
         )
         report = dict(semantic_report)
         report["provider_attempts"] = [openalex_report, semantic_report]
@@ -620,6 +716,7 @@ class OpenAlexClient:
         known_total = None
         more = True
         failure = None
+        reuse = True
         per_page = min(100, candidate_limit)
         while more and pages < max_pages and len(works) < candidate_limit:
             try:
@@ -629,10 +726,11 @@ class OpenAlexClient:
                         "filter": f"cites:{'|'.join(work.openalex_ids)},from_publication_date:{min_year}-01-01,to_publication_date:{max_year}-12-31",
                         # A long list is cut off at the page budget, so start with the best-cited.
                         "sort": "cited_by_count:desc",
+                        "select": WORK_FIELDS,
                         "per-page": per_page,
                         "page": pages + 1,
                     },
-                    consume_request,
+                    consume_request, reuse=reuse,
                 )
             except (httpx.HTTPError, ProviderRateLimited) as exc:
                 if not works:
@@ -640,6 +738,8 @@ class OpenAlexClient:
                 failure = type(exc).__name__  # keep the pages that did arrive
                 break
             pages += 1
+            # After a new page, a saved one could repeat papers or miss some, because the order changes.
+            reuse = self.answer_was_saved
             results = payload.get("results") or []
             known_total = (payload.get("meta") or {}).get("count", known_total)
             works.extend(parse_work(item) for item in results)
@@ -662,9 +762,26 @@ class OpenAlexClient:
         work: Work,
         min_year: int,
         max_year: int,
+        max_pages: int,
         candidate_limit: int,
         consume_request,
     ) -> tuple[list[Work], dict]:
+        """The citing papers within the years, best cited first, as the backup for OpenAlex."""
+        listed, report = self.semantic_scholar_citing(work, max_pages, consume_request)
+        works = [item for item in listed if item.year is not None and min_year <= item.year <= max_year]
+        works.sort(key=lambda item: (-(item.citation_count or 0), -item.year, item.canonical_id))
+        if listed:
+            report.update({
+                "retrieved": min(len(works), candidate_limit),
+                "excluded_by_year_at_provider": len(listed) - len(works),
+                "capped": report["capped"] or len(works) > candidate_limit,
+            })
+            if report["capped"] and not report["reason"]:
+                report["reason"] = "candidate_budget"
+        return works[:candidate_limit], report
+
+    def semantic_scholar_citing(self, work: Work, max_pages: int, consume_request) -> tuple[list[Work], dict]:
+        """All citing papers that Semantic Scholar lists, newest first, whatever their year."""
         if work.arxiv_id:
             identifier = f"ARXIV:{work.arxiv_id}"
         elif work.doi:
@@ -674,49 +791,50 @@ class OpenAlexClient:
                 "provider": "semantic_scholar", "retrieved": 0,
                 "unsupported": True, "reason": "missing_external_identifier",
             }
-        try:
-            payload = self._get(
-                f"https://api.semanticscholar.org/graph/v1/paper/{quote(identifier, safe=':')}/citations",
-                {
-                    "fields": (
-                        "citingPaper.paperId,citingPaper.externalIds,citingPaper.title,"
-                        "citingPaper.authors,citingPaper.year,citingPaper.venue,"
-                        "citingPaper.abstract,citingPaper.url,citingPaper.citationCount"
-                    ),
-                    "limit": min(100, candidate_limit),
-                },
-                consume_request,
-            )
-        except ProviderBudgetExceeded:
-            raise
-        except ProviderRateLimited as exc:
-            return [], {
-                "provider": "semantic_scholar", "retrieved": 0, "failed": True,
-                "reason": "provider_daily_budget" if exc.daily_budget_exhausted else "provider_rate_limited",
-                "retry_after_seconds": exc.retry_after_seconds,
-            }
-        except httpx.HTTPError as exc:
-            return [], {
-                "provider": "semantic_scholar", "retrieved": 0, "failed": True,
-                "reason": type(exc).__name__,
-            }
-        works = []
-        excluded_by_year = 0
-        for entry in payload.get("data") or []:
-            paper = entry.get("citingPaper") or {}
-            if not paper.get("paperId"):
-                continue
-            parsed = parse_semantic_scholar_work(paper)
-            if parsed.year is None or not min_year <= parsed.year <= max_year:
-                excluded_by_year += 1
-                continue
-            works.append(parsed)
-        next_offset = payload.get("next")
-        capped = next_offset is not None or len(works) >= candidate_limit
-        return works[:candidate_limit], {
-            "provider": "semantic_scholar", "retrieved": min(len(works), candidate_limit),
-            "known_total": None, "pages": 1, "next_offset": next_offset,
-            "excluded_by_year_at_provider": excluded_by_year,
-            "capped": capped, "reason": "candidate_budget" if capped else None,
-        }
-
+        works: list[Work] = []
+        pages, offset, problem = 0, 0, {}
+        while offset is not None and pages < max_pages and offset + SEMANTIC_SCHOLAR_PAGE < 10_000:
+            try:
+                payload = self._get(
+                    f"{SEMANTIC_SCHOLAR}/graph/v1/paper/{quote(identifier, safe=':')}/citations",
+                    {
+                        "fields": (
+                            "citingPaper.paperId,citingPaper.externalIds,citingPaper.title,"
+                            "citingPaper.authors,citingPaper.year,citingPaper.venue,"
+                            "citingPaper.abstract,citingPaper.url,citingPaper.citationCount"
+                        ),
+                        "limit": SEMANTIC_SCHOLAR_PAGE, "offset": offset,
+                    },
+                    consume_request,
+                )
+            except ProviderBudgetExceeded:
+                if not works:
+                    raise
+                problem = {"reason": "run_request_budget"}
+                break
+            except ProviderRateLimited as exc:
+                problem = {"reason": "provider_daily_budget" if exc.daily_budget_exhausted else "provider_rate_limited",
+                           "retry_after_seconds": exc.retry_after_seconds}
+                break
+            except httpx.HTTPStatusError as exc:
+                if exc.response.status_code == 404:  # it does not have this paper, which is an answer
+                    return [], {"provider": "semantic_scholar", "retrieved": 0, "unsupported": True,
+                                "reason": "unknown_to_semantic_scholar"}
+                problem = {"reason": type(exc).__name__}
+                break
+            except (httpx.HTTPError, ValueError) as exc:
+                problem = {"reason": type(exc).__name__}
+                break
+            pages += 1
+            works += [parse_semantic_scholar_work(entry["citingPaper"]) for entry in payload.get("data") or []
+                      if (entry.get("citingPaper") or {}).get("paperId")]
+            offset = payload.get("next")
+        report = {"provider": "semantic_scholar", "retrieved": len(works), "known_total": None, "pages": pages,
+                  "next_offset": offset, "capped": offset is not None, "reason": None}
+        if problem:
+            report.update(problem, failed=not works, capped=bool(works))
+            if works:
+                report["reason"] = "later_page_failed"
+        elif offset is not None:
+            report["reason"] = "candidate_budget"
+        return works, report

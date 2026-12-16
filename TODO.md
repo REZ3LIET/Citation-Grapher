@@ -8,8 +8,8 @@ Items here are not available yet. Finished work is in `CHANGELOG.md`.
   where the agent hesitates or skips a step.
 - [ ] Test the skill in Codex (`citation-grapher install --platform codex`), then in
   other agents.
-- [ ] Review the default of 300 citing papers per paper. The other cap is 600, and
-  three more pages cost little.
+- [ ] Review the default of 300 citing papers from OpenAlex per paper. The other cap
+  is 600, and three more pages cost little.
 
 ## Coverage (next plan)
 
@@ -24,23 +24,11 @@ Items here are not available yet. Finished work is in `CHANGELOG.md`.
 - Use links to seeds, not only citations, for the order in which papers are added.
 - Let `known` read folders of PDFs.
 
-## Providers and requests
-
-- Look up list entries that have IDs in batches of 50 instead of one by one.
-- Cache provider responses, respecting upstream terms and freshness.
-- Combine OpenAlex and Semantic Scholar citing papers, and show disagreements.
-- Read more than one page of citing papers from Semantic Scholar.
-
 ## Discovery capabilities
 
 - Add a foundational-paper discovery mode using backward citation tracing and
   influence-based ranking. Evaluate DFS as one traversal option, but do not treat
   traversal order alone as evidence that a work is foundational.
-- Match keywords in the introduction or full text, not only the title and
-  abstract. Keyless full text exists only for arXiv papers (arXiv HTML), at one
-  extra request per candidate against the 1,500-request run budget; a bounded
-  fallback for arXiv papers whose abstract does not match is the cheapest
-  option.
 - Offer to re-check "unchecked" papers (no abstract) when a later provider
   response supplies an abstract, instead of keeping them unjudged.
 - Evaluate better resolution for arbitrary publication pages.

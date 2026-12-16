@@ -20,6 +20,7 @@ from .core.status import EXIT_CODES, describe
 from .core.store import RunBusy, RunStore, StoreError
 from .core.workspace import Workspace
 from .inputs import is_identifier, resolve_inputs
+from .providers import cache
 from .render import render_run
 from .render.report import count, md
 from .schemas import RunCreate
@@ -28,6 +29,7 @@ from .topics import KeywordExpressionError, parse_expression
 
 BAD_INPUT = 2
 NEEDS_ANSWER = 3
+FRESH = "ask the paper databases again instead of reusing recent answers"
 
 
 class UsageError(Exception):
@@ -195,7 +197,7 @@ def cmd_resolve(args) -> int:
     saved = read_seeds_file(out) if out and args.append else []
     if saved is None and out.exists():
         raise UsageError(f"{out} is not a seeds file, so nothing can be added to it")
-    result = resolve_inputs(args.inputs, online_settings(args), note)
+    result = resolve_inputs(args.inputs, online_settings(args), note, args.fresh)
     if out:
         merged = {paper["canonical_id"]: paper for paper in [*(saved or []), *result["papers"]]}
         write_seeds_file(out, list(merged.values()))
@@ -222,7 +224,7 @@ def collect_seeds(args, settings: Settings) -> tuple[list[str], str]:
         else:
             others.append(value)
     if others:
-        result = resolve_inputs(others, settings, note)
+        result = resolve_inputs(others, settings, note, args.fresh)
         unclear = result["ambiguous"] + result["unresolved"]
         if unclear:
             raise UsageError(
@@ -258,7 +260,7 @@ def cmd_run(args) -> int:
         known.save(store.run_dir, own_list)
     with store.exclusive():
         with store.sessions() as session:
-            runs.create_run(session, store.run_id, payload, settings)
+            runs.create_run(session, store.run_id, payload, settings, fresh=args.fresh)
         workspace.mark_latest(store)
         note(f"Run {store.run_id} started in {store.run_dir.resolve()}")
         return execute(args, store, settings)
@@ -461,6 +463,19 @@ def cmd_key(args) -> int:
     return 0
 
 
+def cmd_cache(args) -> int:
+    if args.clear:
+        cache.clear()
+    settings = settings_for(args)
+    saved = cache.AnswerCache(settings.cache_hours, settings.cache_max_mb)
+    status = saved.describe()
+    saved.close()
+    text = (f"{count(status['answers'], 'saved answer')}, {status['megabytes']} MB, reused for up to {status['hours']:g} hours"
+            f"\n{status['file']}" if status["usable"] else f"No answers are saved or reused ({status['file']})")
+    emit(args, status, text)
+    return 0
+
+
 def cmd_install(args) -> int:
     target = install.install(args.platform, args.project)
     emit(args, {"installed": [str(target)]}, f"Skill installed in {target}\nStart a new agent session to use it.")
@@ -525,6 +540,7 @@ def build_parser() -> argparse.ArgumentParser:
                      help="paper title, DOI, arXiv ID, paper URL, .csv/.tsv/.json/.txt/.md/.bib list, PDF, or folder of PDFs")
     sub.add_argument("--out", metavar="FILE", help="save the found papers as a seeds file for `run`")
     sub.add_argument("--append", action="store_true", help="add to the seeds file instead of replacing it")
+    sub.add_argument("--fresh", action="store_true", help=FRESH)
 
     sub = command("run", cmd_run, "start a run and work on it until it ends or pauses")
     sub.add_argument("--seeds", nargs="+", required=True, metavar="SEED",
@@ -541,6 +557,7 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_argument("--max-papers", type=_limit, metavar="N", help="end at N relevant papers (default 1000)")
     sub.add_argument("--known", nargs="+", metavar="LIST", help="lists of papers you already have, to mark what is new")
     sub.add_argument("--name", help="folder name for the run")
+    sub.add_argument("--fresh", action="store_true", help=FRESH)
 
     sub = command("status", cmd_status, "show where a run stands", one_run)
     sub.add_argument("--all", action="store_true", help="show every saved run")
@@ -589,6 +606,9 @@ def build_parser() -> argparse.ArgumentParser:
     choice.add_argument("--none", action="store_true", help="work without a key, and do not ask again")
     choice.add_argument("--forget", action="store_true", help="forget the choice, so it is asked again")
     sub.add_argument("--name", help="name of the key inside a file of NAME=value lines")
+
+    sub = command("cache", cmd_cache, "show the saved answers of the paper databases")
+    sub.add_argument("--clear", action="store_true", help="remove them")
 
     for name, function, summary in (("install", cmd_install, "add the skill to an agent"),
                                     ("uninstall", cmd_uninstall, "remove the skill from an agent")):

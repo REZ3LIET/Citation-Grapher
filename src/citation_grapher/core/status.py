@@ -43,6 +43,11 @@ def _incomplete(limitations: list[dict]) -> list[dict]:
             entry["largest_gap"] = {key: largest.get(source) for key, source in (
                 ("paper", "parent"), ("collected", "retrieved"), ("known", "known_total"))}
             entry["meaning"] += f" Least complete: {largest['retrieved']} of {largest['known_total']} collected for one paper."
+        if reason == "level_paper_capacity":
+            for item in (item for item in limitations if item.get("reason") == reason and item.get("papers_not_searched")):
+                whose = "starting papers" if item["level"] == 1 else f"papers of level {item['level'] - 1}"
+                entry["meaning"] += (f" The search then stopped: the citations of {item['papers_not_searched']} of "
+                                     f"{item['papers_to_search']} {whose} were not, or not completely, looked up.")
         result.append(entry)
     return result
 

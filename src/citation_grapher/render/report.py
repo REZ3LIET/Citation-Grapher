@@ -144,7 +144,36 @@ def _line(paper: dict) -> str:
     return f"{md(paper['title'])} ({md(author)}{more}, {paper['year']})"
 
 
-def _levels(run: dict, papers: list[dict], seeds: int) -> list[str]:
+WHAT_ONE_MORE_ADDS = {
+    "still finding many new papers": "One more like them would probably still add many new papers.",
+    "slowing down": "One more like them would probably add some new papers, but mostly find the ones that are here.",
+    "levelling off": "One more like them would probably add few new papers.",
+}
+
+
+def _levelling(entries: list[dict]) -> list[str]:
+    """Whether the search keeps finding new papers, in words and numbers."""
+    lines = []
+    for entry in entries:
+        name = f"- **Level {entry['level']}: "
+        if entry["result"] is None:
+            lines.append(f"{name}no statement**, because {entry['no_result_because']}.")
+            continue
+        whose = "starting paper" if entry["level"] == 1 else f"searched paper of level {entry['level'] - 1}"
+        lines.append(
+            f"{name}{entry['result']}.** On average, a {whose} is linked to {entry['found_per_paper']} of the papers found here, "
+            f"and {entry['found_no_other_way_per_paper']} of them ({round(entry['share_found_no_other_way'] * 100)}%) are linked "
+            f"to no other {whose}. {WHAT_ONE_MORE_ADDS[entry['result']]}")
+    if not lines:
+        return []
+    lines = ["", "**Is the search levelling off?**", "", *lines]
+    if any(entry["result"] for entry in entries):
+        lines += ["", "This covers only papers that match your filter and are linked by citations. It is a hint, not proof that "
+                 "the area is complete."]
+    return lines
+
+
+def _levels(run: dict, papers: list[dict], seeds: int, levelling: list[dict]) -> list[str]:
     """What each level added, and how often the search came back to papers it already had."""
     if not run["keyword_counts"]:
         return []
@@ -157,8 +186,7 @@ def _levels(run: dict, papers: list[dict], seeds: int) -> list[str]:
         if seeds > 1:
             row += f" {sum(len(paper['from_seeds']) > 1 for paper in added)} |"
         lines.append(row)
-    return [*lines, "", "When most papers found are already in the graph, or are reached from several seeds, the search is "
-            "levelling off. That is a hint that the area is covered, not proof."]
+    return [*lines, *_levelling(levelling)]
 
 
 def build_report(graph: dict) -> str:
@@ -201,7 +229,7 @@ def build_report(graph: dict) -> str:
 
     lines += _searched(graph["coverage"], len(seeds))
     lines += _databases_differ(graph)
-    lines += _levels(run, papers, len(seeds))
+    lines += _levels(run, papers, len(seeds), graph["levelling"])
     lines += _left_out(graph["rejected"], len(seeds))
     lines += _your_list(graph["your_list"])
     merged = sum(len(paper["versions"]) for paper in papers)

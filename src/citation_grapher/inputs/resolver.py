@@ -16,7 +16,7 @@ from ..providers.arxiv import arxiv_work, resolve_arxiv, search_arxiv_titles
 from ..providers.cache import AnswerCache
 from ..providers.openalex import ACL_RE, ARXIV_RE, DOI_RE, OPENALEX_RE, normalized_text
 from .lists import LIST_SUFFIXES, Item, read_list
-from .pdfs import read_pdf, title_in_text
+from .pdfs import in_folder, read_pdf, title_in_text
 
 
 CANDIDATES_SHOWN = 5
@@ -220,9 +220,7 @@ class InputResolver:
         except OSError:  # e.g. a title longer than a file name may be
             exists = False
         if exists and path.is_dir():
-            files = sorted(item for item in path.rglob("*") if item.is_file() and not item.name.startswith("."))
-            pdfs = [item for item in files if item.suffix.lower() == ".pdf"]
-            skipped = [str(item.relative_to(path)) for item in files if item.suffix.lower() != ".pdf"]
+            pdfs, skipped = in_folder(path)
             if not pdfs:
                 return [{"status": "unresolved", "source": value, "input": value, "reason": "No PDF files in this folder"}], skipped
             entries = []

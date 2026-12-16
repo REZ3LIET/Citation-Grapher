@@ -7,6 +7,7 @@ from sqlalchemy import select
 from ..core import known
 from ..core.runner import loads
 from ..core.store import RunStore
+from ..levelling import levelling
 from ..discovery.versions import author_keys, possible_duplicates
 from ..models import CitationRecord, PaperRecord
 from ..providers.openalex import normalized_text
@@ -15,7 +16,7 @@ from .layout import assign_layers, place
 
 
 KIND = "citation-grapher-graph"
-FORMAT = 3
+FORMAT = 4
 
 DATABASES = {"openalex": "OpenAlex", "semantic_scholar": "Semantic Scholar", "arxiv": "arXiv",
              "source_bibliography": "arXiv", "acl_anthology": "ACL Anthology"}
@@ -118,6 +119,7 @@ def build_graph(store: RunStore, status: dict) -> dict:
             "directions": provenance.get("directions", []),
             "from_seeds": [item for item in provenance.get("frontiers", []) if item != record.canonical_id],
             "cited_total": record.provider_citation_count,
+            "references_known": bool(loads(record.raw_json, {}).get("referenced_works")),
             "cited_in_graph": record.internal_in_count, "cites_in_graph": record.internal_out_count,
         })
     citations, used = [], set()
@@ -138,13 +140,15 @@ def build_graph(store: RunStore, status: dict) -> dict:
         status = {**status, "incomplete_because": [*status["incomplete_because"], {
             "reason": "older_version_directions", "count": unpaired,
             "meaning": "This run was made by an older version that could reverse some citations. Run the search again."}]}
+    followed = _coverage(coverage.get("retrieval_attempts", []), papers)
     return {
         "kind": KIND, "format": FORMAT,
         "note": "Each citation points from the citing paper (source) to the cited paper (target).",
         "run": {key: value for key, value in status.items() if key not in skip},
         "databases": sorted({DATABASES[name] for name in used if name in DATABASES}) or ["OpenAlex"],
         "layers": headings, "papers": papers, "citations": citations,
-        "rejected": _rejected(exclusions, papers), "coverage": _coverage(coverage.get("retrieval_attempts", []), papers),
+        "rejected": _rejected(exclusions, papers), "coverage": followed,
+        "levelling": levelling(papers, citations, followed, status["levels_done"]),
         "your_list": own_list,
         "possible_duplicates": possible_duplicates(papers),
     }

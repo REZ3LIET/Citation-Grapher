@@ -8,6 +8,7 @@ from citation_grapher.core.config import Settings
 from citation_grapher.inputs import is_identifier, resolve_inputs
 from citation_grapher.inputs.lists import column_role, read_list
 from citation_grapher.providers import ProviderRateLimited, Work
+from fakes import make_pdf
 
 
 def work(identifier, title, authors=("Ada Lovelace",), year=2023, citations=5, arxiv=None, doi=None):
@@ -67,29 +68,6 @@ def offline(monkeypatch, tmp_path):
 
 def resolve(*values):
     return resolve_inputs([str(value) for value in values], Settings())
-
-
-def make_pdf(path, lines, title=None):
-    """A minimal one-page PDF with a real text layer."""
-    escaped = [line.replace("\\", r"\\").replace("(", r"\(").replace(")", r"\)") for line in lines]
-    stream = ("BT /F1 12 Tf 14 TL 50 750 Td " + " ".join(f"({line}) Tj T*" for line in escaped) + " ET").encode()
-    objects = [
-        b"<< /Type /Catalog /Pages 2 0 R >>", b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
-        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R "
-        b"/Resources << /Font << /F1 5 0 R >> >> >>",
-        b"<< /Length %d >>\nstream\n%s\nendstream" % (len(stream), stream),
-        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
-        f"<< /Title ({title or ''}) >>".encode(),
-    ]
-    body, offsets = b"%PDF-1.4\n", []
-    for number, content in enumerate(objects, 1):
-        offsets.append(len(body))
-        body += b"%d 0 obj\n%s\nendobj\n" % (number, content)
-    start = len(body)
-    body += b"xref\n0 7\n0000000000 65535 f \n" + b"".join(b"%010d 00000 n \n" % offset for offset in offsets)
-    body += b"trailer << /Size 7 /Root 1 0 R /Info 6 0 R >>\nstartxref\n%d\n%%%%EOF" % start
-    path.write_bytes(body)
-    return path
 
 
 @pytest.mark.parametrize("value,expected", [

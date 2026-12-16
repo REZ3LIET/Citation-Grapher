@@ -9,7 +9,7 @@ from sqlalchemy.exc import IntegrityError
 
 from .config import Settings
 from ..discovery.combine import citing_from_both
-from ..discovery.scheduler import Candidate, schedule_balanced
+from ..discovery.scheduler import Candidate, in_order
 from ..discovery.versions import KnownPapers, merge_version
 from ..exports import export_run
 from ..models import CitationRecord, PaperRecord, RunRecord
@@ -407,7 +407,8 @@ class DiscoveryRunner:
             "parent_index": 0,
             "direction_index": 0,
             "operation_index": 0,
-            "retrieval_order": "direction_first",
+            # The starting papers' references come first, so that the maximum cannot cut them off.
+            "retrieval_order": "cited_first",
             "candidates": {},
             "retrievals": [],
             "stage": "collecting",
@@ -449,7 +450,7 @@ class DiscoveryRunner:
         _pause_at, max_papers = self._limits(config)
         depth = checkpoint["depth"]
         frontier = checkpoint["frontier"]
-        # Run cheap forward lookups across the whole frontier before expensive
+        # Beyond level 1, run cheap forward lookups across the whole frontier before expensive
         # bibliography resolution so backward work cannot starve every forward query.
         directions = ["forward", "backward"] if config["direction"] == "both" else [config["direction"]]
         candidates = {
@@ -475,7 +476,7 @@ class DiscoveryRunner:
         excluded = {(item["reason"], item["value"]): item for item in loads(run.exclusions_json, [])}
 
         def seal_candidates(finalize_after: str | None = None) -> dict:
-            ordered = schedule_balanced(list(candidates.values()), checkpoint["seed_order"])
+            ordered = in_order(list(candidates.values()), [work_from_paper(paper) for paper in stored.values()])
             # Papers already in the graph come first: they only add citations, which a limit must not cut off.
             ordered.sort(key=lambda item: item.work.canonical_id not in stored)
             checkpoint.update({
@@ -502,7 +503,9 @@ class DiscoveryRunner:
                 checkpoint.get("parent_index", 0) or checkpoint.get("direction_index", 0)
             )
             checkpoint["retrieval_order"] = "parent_first_legacy" if has_legacy_progress else "direction_first"
-        if checkpoint["retrieval_order"] == "direction_first":
+        if checkpoint["retrieval_order"] in {"cited_first", "direction_first"}:
+            if checkpoint["retrieval_order"] == "cited_first":
+                directions = sorted(directions)  # backward, forward
             operations = [(pi, direction) for direction in directions for pi in range(len(frontier))]
             start_operation = checkpoint.get("operation_index", 0)
         else:
@@ -653,21 +656,22 @@ class DiscoveryRunner:
                 candidate = self._candidate_from_work(found_work, parent, direction)
                 if existing:
                     existing.merge(candidate)
-                elif new_candidates < level_candidate_limit:
+                else:
                     candidates[found_work.canonical_id] = candidate
                     known.add(found_work)
                     new_candidates += 1
-                else:
-                    checkpoint["not_admitted"] = 1
-                    self._mark_incomplete(
-                        run, "level_paper_capacity", level=depth + 1,
-                        limit=level_candidate_limit,
-                    )
-                    checkpoint["force_finalize"] = (
-                        "partial_limit_reached" if level_candidate_limit == max_papers - retained_count
-                        else "collection_budget_reached"
-                    )
-                    break
+            # Enough papers for the limit: make no further lookups. The whole answer is used, because the
+            # best papers are chosen from everything that was found.
+            waiting = operations[operation_index + 1:]
+            if new_candidates > level_candidate_limit or (waiting and new_candidates >= level_candidate_limit):
+                self._mark_incomplete(
+                    run, "level_paper_capacity", level=depth + 1, limit=level_candidate_limit,
+                    papers_not_searched=len({index for index, _direction in waiting}), papers_to_search=len(frontier),
+                )
+                checkpoint["force_finalize"] = (
+                    "partial_limit_reached" if level_candidate_limit == max_papers - retained_count
+                    else "collection_budget_reached"
+                )
             run.exclusions_json = dumps(list(excluded.values()))
             if parent.is_seed:
                 for seed_result in checkpoint.get("seed_results", []):
@@ -808,7 +812,7 @@ class DiscoveryRunner:
             coverage = loads(run.coverage_json, {})
             coverage["unprocessed_candidates"] = max(
                 0, len(ordered) - checkpoint.get("schedule_index", 0)
-            ) + checkpoint.pop("not_admitted", 0)
+            )
             run.coverage_json = dumps(coverage)
             run.checkpoint_json = dumps(checkpoint)
             session.commit()

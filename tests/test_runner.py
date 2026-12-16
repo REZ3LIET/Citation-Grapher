@@ -153,7 +153,7 @@ def test_rate_limited_seed_resolution_uses_arxiv_fallback(monkeypatch, tmp_path)
         assert json.loads(run.counters_json)["resolved_seeds"] == 1
         assert any(item["code"] == "provider_daily_budget" for item in json.loads(run.warnings_json))
 
-def test_one_seed_runs_bfs_and_forward_is_scheduled_first(monkeypatch, tmp_path):
+def test_references_of_the_starting_papers_are_looked_up_first(monkeypatch, tmp_path):
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False})
     Base.metadata.create_all(engine)
     sessions = sessionmaker(bind=engine, expire_on_commit=False)
@@ -178,7 +178,7 @@ def test_one_seed_runs_bfs_and_forward_is_scheduled_first(monkeypatch, tmp_path)
         run = session.get(RunRecord, "one-seed")
         assert run.phase == "completed"
         assert json.loads(run.counters_json)["resolved_seeds"] == 1
-    assert OrderingProvider.calls == ["forward:S1", "backward:S1"]
+    assert OrderingProvider.calls == ["backward:S1", "forward:S1"]
 
 
 def test_exact_pause_survives_resume_and_hard_limit_finalizes(monkeypatch, tmp_path):

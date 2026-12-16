@@ -437,6 +437,66 @@ Python 3.10 install before the last small fix.
 `CLAUDE.md` and `TODO.md` follow these changes. From `TODO.md`, matching keywords in the
 full text was dropped.
 
+### Step 22 — Papers added in a new order (2026-12-16)
+
+**Why:** papers were added best-cited first, with starting papers taking turns. So a much-cited
+paper with one link came before a paper linked to most starting papers.
+
+**Changed**
+- Within a level, cited papers are added first, then citing papers. In both groups: most links to the
+  graph so far, most cited, newest. `in_order` replaces `schedule_balanced`.
+- Links are also taken from saved reference lists, so a link to a starting paper counts before that
+  paper was looked up. This needs no requests.
+- Starting papers no longer take turns.
+- On level 1, references are looked up before citing papers, so that the maximum cannot cut them off.
+- At the maximum, the answers collected so far are used completely and the best papers are chosen from
+  them. Before, the rest of the last answer was dropped. No further lookups are made, as before, and
+  `status` and the report now say how many papers were not completely looked up.
+- A run that is already paused keeps its order.
+
+**Tests:** 10 new. **Gate:** 342 passed.
+
+### Step 23 — Whether a search levels off (2026-12-16)
+
+- New `levelling.py`: the share of links that lead to a paper found in no other way. The report says
+  "still finding many new papers", "slowing down" or "levelling off", with the numbers, or gives the
+  reason why there is no statement.
+- `graph.json` has the same result under `levelling`.
+
+**Tests:** 13 new. **Gate:** passed. The saved run with 12 starting papers: 27.5 of 49.6 papers per starting
+paper (55%) were found through no other one, so it is still finding many new papers.
+
+### Step 24 — Weak links between categories (2026-12-16)
+
+- `grid` compares the citations between two rows, or two columns, with how many are to be expected. New
+  `links.py`. For weak pairs, it names the papers and citations that connect them.
+- `graph.json` has `references_known` for every paper and is now format 4. Older results need
+  `citation-grapher render`.
+
+**Tests:** 11 new, one with an expectation calculated by hand. **Gate:** passed. On the saved run with 12
+starting papers, 9 of 11 pairs are not weak. Attack and vision have 24 citations instead of 79, and vision and
+recommender 7 instead of 16.
+
+### Step 25 — PDFs for `known` (2026-12-16)
+
+- `known` and `run --known` read PDFs and folders of PDFs, without requests.
+- An ID that a PDF only cites is never taken for its own, and a title that is the beginning of a longer one
+  is not accepted. Doubtful files are listed as not compared.
+
+**Tests:** 14 new in `test_known_pdfs.py`. **Gate:** 380 passed. Of 12 real arXiv PDFs, the 11 that are in the
+graph were recognized, and the other one was not. Without their arXiv stamp and file name, 10 of 11 were still
+recognized; the code was then changed for the last one, which prints its title twice. 204 files took 13 seconds.
+
+### Step 26 — Documentation and final check for steps 22 to 25 (2026-12-16)
+
+`SKILL.md`, the references, `README.md`, `DOCUMENTATION.md`, `CLAUDE.md` and `TODO.md` follow these changes.
+
+- 380 tests pass, also in a clean Python 3.10 install.
+- The sample search, run again live, gives the same 281 papers and 2,671 citations, with 9 requests.
+- A live search with two levels and a maximum of 30 papers stopped looking up at the maximum. The report
+  says so, and that 13 found papers were left out.
+- The graph page was opened in light and dark.
+
 ## simplify_search
 
 Goal of this branch:

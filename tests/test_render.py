@@ -79,7 +79,7 @@ def hostile_graph():
            "settings": {"keywords": "a", "keywords_explained": "any of [a]", "from": 2020, "to": 2026, "level": 1, "direction": "both"}}
     papers = [paper("S", seed=True, title=HOSTILE, authors=[HOSTILE], abstract=HOSTILE),
               paper("U", status="unchecked", cited=1, title=HOSTILE)]
-    return {"run": run, "layers": [], "papers": papers, "citations": [edge("S", "U")], "possible_duplicates": [], "your_list": {"new": 1, "already_yours": 0, "not_in_graph": [HOSTILE],
+    return {"run": run, "layers": [], "papers": papers, "citations": [edge("S", "U")], "possible_duplicates": [], "levelling": [], "your_list": {"new": 1, "already_yours": 0, "not_in_graph": [HOSTILE],
                                                        "unclear": [{"entry": HOSTILE, "reason": "x"}]},
             "coverage": [{"id": "S", "title": HOSTILE, "seed": True, "level": 0, "citing": {"collected": 1, "known": 2, "note": "cut off"}, "references": None,
                           "databases": {"openalex": {"collected": 1, "known": 1}, "semantic_scholar": {"collected": 1, "complete": True},

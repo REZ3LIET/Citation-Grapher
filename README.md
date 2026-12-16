@@ -78,9 +78,11 @@ The agent runs the search, summarizes what it found and what is missing, and giv
 > - What was published in 2026?
 > - Which of these papers discuss privacy?
 > - How is *Offset Unlearning* connected to *Who's Harry Potter?*
-> - Which of these are not in `my-library.bib` yet?
+> - Which of these are not in `my-library.bib` or my PDF folder yet?
 > - Which papers did my keywords leave out, and should I change them?
 > - Make a grid of privacy and copyright against benchmarks and attacks.
+> - Do the papers on attacks and the papers on vision cite each other?
+> - Is the search still finding new papers, or is it levelling off?
 > - Go one level deeper.
 
 <details>
@@ -177,6 +179,7 @@ Each search has its own folder inside `citation-grapher-out/`:
 | Repeating a search with other keywords on the same day takes seconds and almost no allowance | Answers are up to a day old, unless you ask for a fresh search |
 | Asks when a title is unclear instead of guessing | Needs an AI agent and Python, and has been tested only with Claude Code |
 | Shows how much of each starting paper's citations was collected | No citation database is complete, so a missing link doesn't prove that there is none |
+| Tells you if the search still finds many new papers, and which of your categories rarely cite each other | Both are hints from the papers collected here. Judging what they mean is up to you |
 | PDFs are read on your computer, and the files are not sent to the paper databases | If the tool can't identify a PDF, your agent may read its first page |
 | Merges a preprint with its published version | Only when the titles are the same and an author matches. Near matches are listed for you to check |
 | The graph opens offline, and the data exports to other tools | A citation doesn't mean that two papers cover the same thing. You still have to read them |
@@ -242,7 +245,7 @@ citation-grapher install --project
 
 `--project` installs the skill for the current project only. To update, run `uv tool upgrade citation-grapher` and then `citation-grapher install` again. `citation-grapher uninstall` removes the skill.
 
-**Results from before December 16, 2026** need one extra step before you can ask questions about them:
+**Results from an older version** need one extra step before you can ask questions about them:
 
 ```bash
 citation-grapher render --run NAME
@@ -264,7 +267,7 @@ citation-grapher resolve "Large Language Model Unlearning" --out seeds.json
 citation-grapher run --seeds seeds.json --keywords "unlearning AND (llm, language model)" --from 2020 --level 1
 citation-grapher papers --sort cited-here --limit 10
 citation-grapher papers --rejected
-citation-grapher known my-library.bib
+citation-grapher known my-library.bib ~/papers
 citation-grapher papers --new
 citation-grapher grid --row "Privacy=privacy, private" --row "Copyright=copyright*" --column "Benchmark=benchmark*" --column "Attack=attack*, adversarial"
 ```

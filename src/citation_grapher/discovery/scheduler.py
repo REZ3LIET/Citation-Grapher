@@ -99,45 +99,22 @@ def merge_candidates(candidates: list[Candidate]) -> dict[str, Candidate]:
     return merged
 
 
-def schedule_balanced(candidates: list[Candidate], seed_order: list[str]) -> list[Candidate]:
-    """Deterministically interleave sorted seed-frontier queues.
+def in_order(candidates: list[Candidate], graph: list[Work]) -> list[Candidate]:
+    """The order in which papers are added: cited papers first, then citing ones.
 
-    A candidate shared by multiple frontiers appears once. Its first appearance
-    consumes one turn for that frontier; all contribution provenance remains on
-    the candidate.
+    Within each group, papers linked to the most papers of `graph` come first, then the most cited, then
+    the newest. Saved reference lists count too, so a link is known before both of its papers were looked up.
     """
-    merged = merge_candidates(candidates)
-    queues = {
-        seed: sorted(
-            (candidate for candidate in merged.values() if seed in candidate.frontiers),
-            key=lambda candidate: candidate.sort_key,
-        )
-        for seed in seed_order
-    }
-    positions = {seed: 0 for seed in seed_order}
-    emitted: set[str] = set()
-    result: list[Candidate] = []
-    while True:
-        progressed = False
-        for seed in seed_order:
-            queue = queues[seed]
-            while positions[seed] < len(queue):
-                candidate = queue[positions[seed]]
-                positions[seed] += 1
-                if candidate.work.canonical_id in emitted:
-                    continue
-                emitted.add(candidate.work.canonical_id)
-                result.append(candidate)
-                progressed = True
-                break
-        if not progressed:
-            break
-    # Candidates with no recognized seed provenance remain deterministic.
-    result.extend(
-        sorted(
-            (candidate for key, candidate in merged.items() if key not in emitted),
-            key=lambda candidate: candidate.sort_key,
-        )
-    )
-    return result
+    owners = {identifier: work.canonical_id for work in graph for identifier in work.openalex_ids}
+    cited_by: dict[str, set[str]] = {}
+    for work in graph:
+        for reference in work.referenced_works:
+            cited_by.setdefault(reference, set()).add(work.canonical_id)
 
+    def key(candidate: Candidate) -> tuple:
+        citing = set().union(*(cited_by.get(identifier, ()) for identifier in candidate.work.openalex_ids))
+        cited = {owners[reference] for reference in candidate.work.referenced_works if reference in owners}
+        is_cited = bool(citing) or "backward" in candidate.directions
+        return not is_cited, -len(candidate.parents | citing | cited), *candidate.sort_key
+
+    return sorted(merge_candidates(candidates).values(), key=key)

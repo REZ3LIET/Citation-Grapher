@@ -238,6 +238,13 @@ def collect_seeds(args, settings: Settings) -> tuple[list[str], str]:
     return seeds, labels[0]
 
 
+def read_own_papers(values: list[str]) -> tuple[list[dict], list[str]]:
+    entries, not_read = known.read_known(values, note)
+    if not_read:
+        note(f"Not read, because only PDFs are read from a folder: {count(len(not_read), 'file')}, such as {not_read[0]}")
+    return entries, not_read
+
+
 def cmd_run(args) -> int:
     settings = online_settings(args)
     seeds, label = collect_seeds(args, settings)
@@ -253,7 +260,7 @@ def cmd_run(args) -> int:
             item["msg"].removeprefix("Value error, ") if item["type"] == "value_error"
             else f"{'.'.join(map(str, item['loc']))}: {item['msg']}" for item in exc.errors()
         )) from exc
-    own_list = known.read_known(args.known) if args.known else None
+    own_list = read_own_papers(args.known)[0] if args.known else None
     workspace = Workspace(settings.runs_dir)
     store = workspace.new_run(label, args.name)
     if own_list is not None:
@@ -394,9 +401,32 @@ def grid_text(result: dict) -> str:
     return "\n".join(lines)
 
 
+def links_text(result: dict) -> list[str]:
+    """How strongly the rows, and the columns, are linked by citations."""
+    pairs = sorted([*result["links"]["rows"], *result["links"]["columns"]], key=lambda pair: pair["result"] != "weak")
+    if not pairs:
+        return []
+    lines = ["", "Links between your categories. Citations are counted between papers that are in only one of the two:", "",
+             "| Categories | Papers in both | Citations | Expected | Result |", "|---|---|---|---|---|",
+             *[f"| {md(pair['first'])} and {md(pair['second'])} | {pair['papers_in_both']} | {pair['citations']} | "
+               f"{pair['expected_citations']} | {'**weak**' if pair['result'] == 'weak' else pair['result']} |" for pair in pairs],
+             "", "\"Expected\" is how many there would be if papers cited each other without regard to these categories. "
+             "Starting papers are left out."]
+    for pair in pairs:
+        if pair["result"] != "weak":
+            continue
+        lines += ["", f"{md(pair['first'])} and {md(pair['second'])} cite each other less than expected in this graph. "
+                  "Why is for you to find out. "]
+        by = pair["connected_by"]
+        lines[-1] += "Connected by:" if by["papers_in_both"] or by["citations"] else "Nothing here connects them."
+        lines += [f"- {md(paper['title'])} ({paper['year']}), in both" for paper in by["papers_in_both"]]
+        lines += [f"- {md(item['citing'])}, which cites {md(item['cited'])}" for item in by["citations"]]
+    return lines
+
+
 def cmd_grid(args) -> int:
     result = query.grid(open_graph(args), args.row, args.column or [], args.limit)
-    emit(args, result, grid_text(result))
+    emit(args, result, "\n".join([grid_text(result), *links_text(result)]))
     return 0
 
 
@@ -410,12 +440,13 @@ def open_finished(args) -> tuple[RunStore, dict]:
 
 def cmd_known(args) -> int:
     if bool(args.lists) == args.clear:
-        raise UsageError("Give one or more lists of your papers, or --clear")
+        raise UsageError("Give one or more lists, PDFs or folders of your papers, or --clear")
     store, status = open_finished(args)
     if args.clear:
         known.save(store.run_dir, None)
     else:
-        known.save(store.run_dir, known.read_known(args.lists))
+        entries, not_read = read_own_papers(args.lists)
+        known.save(store.run_dir, entries)
     account = render_run(store, status)["your_list"]
     if account is None:
         emit(args, {"run": store.run_id, "your_list": None}, "Your list was removed from this run.")
@@ -424,7 +455,7 @@ def cmd_known(args) -> int:
              f"and {count(account['seeds_in_list'], 'seed')}. In your list but not in this graph: {len(account['not_in_graph'])}."]
     lines += [f"  Not in this graph: {title}" for title in account["not_in_graph"][:20]]
     lines += [f"  Not compared: {item['entry']} ({item['reason']})" for item in account["unclear"]]
-    emit(args, {"run": store.run_id, "your_list": account}, "\n".join(lines))
+    emit(args, {"run": store.run_id, "your_list": account, "files_not_read": not_read}, "\n".join(lines))
     return 0
 
 
@@ -555,7 +586,7 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_argument("--pause-at", type=_limit, metavar="N",
                      help="pause and ask at N relevant papers (default 500, 0 = never)")
     sub.add_argument("--max-papers", type=_limit, metavar="N", help="end at N relevant papers (default 1000)")
-    sub.add_argument("--known", nargs="+", metavar="LIST", help="lists of papers you already have, to mark what is new")
+    sub.add_argument("--known", nargs="+", metavar="LIST", help="papers you already have, to mark what is new: lists, PDFs or folders of PDFs")
     sub.add_argument("--name", help="folder name for the run")
     sub.add_argument("--fresh", action="store_true", help=FRESH)
 
@@ -594,8 +625,8 @@ def build_parser() -> argparse.ArgumentParser:
                      help="a category and its keyword filter; repeat for more rows")
     sub.add_argument("--column", action="append", metavar="NAME=FILTER", help="the same for columns")
     sub.add_argument("--limit", type=_limit, default=5, metavar="N", help="papers named per cell in --json, 0 = all")
-    sub = command("known", cmd_known, "mark the papers you already have, from your own lists", one_run)
-    sub.add_argument("lists", nargs="*", metavar="LIST", help=".bib, .csv, .tsv, .json, .txt or .md; replaces an earlier list")
+    sub = command("known", cmd_known, "mark the papers you already have, from lists, PDFs or folders of PDFs", one_run)
+    sub.add_argument("lists", nargs="*", metavar="LIST", help=".bib, .csv, .tsv, .json, .txt, .md, .pdf or a folder of PDFs; replaces an earlier list")
     sub.add_argument("--clear", action="store_true", help="forget the list")
     command("render", cmd_render, "rebuild graph.html, graph.json and REPORT.md", one_run)
 

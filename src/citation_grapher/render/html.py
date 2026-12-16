@@ -7,7 +7,7 @@ import json
 from importlib import resources
 
 
-NOT_ON_THE_PAGE = {"rejected", "coverage", "your_list"}  # long lists that only the report and the commands use
+NOT_ON_THE_PAGE = {"rejected", "coverage", "levelling", "your_list"}  # long lists that only the report and the commands use
 
 
 def _asset(name: str) -> str:

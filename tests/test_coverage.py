@@ -129,10 +129,10 @@ def test_a_seed_is_never_listed_as_rejected(search, tmp_path):
 
 
 def test_found_again_papers_do_not_use_the_maximum(search):
-    code, status, graph = search(LOOP, LOOP_LINKS, "--max-papers", "3", seeds=("W1", "W2"))
+    code, status, graph = search(LOOP, [*LOOP_LINKS, ("W1", "W4")], "--max-papers", "3", seeds=("W1", "W2"))
     assert code == 4 and status["papers_kept"] == 3
-    # One of three relevant papers was added; nothing disappears from the account.
-    assert status["papers_not_added"] >= 1
+    # One of two relevant papers was added; nothing disappears from the account.
+    assert status["papers_not_added"] == 1
     assert status["papers_kept"] == status["seeds"] + found(status) - status["papers_not_added"]
     assert ("W1", "W2") in edges(graph)
     report = open(status["files"]["REPORT.md"]).read()
@@ -151,7 +151,21 @@ def test_report_shows_what_each_level_added(search):
     report = open(status["files"]["REPORT.md"]).read()
     table = report.split("## What each level added")[1]
     assert "| 1 | 4 | 3 | 2 | 3 |" in table and "| 2 | 0 | 0 | 5 | 0 |" in table
-    assert "not proof" in table
+    assert "**Level 1: no statement**, because the citations of fewer than 5 papers were followed." in table
+
+
+def test_report_says_whether_the_search_levels_off(search):
+    seeds = [work(f"W1{number}", f"Unlearning seed {number}", authors=[f"Author {number}"]) for number in range(5)]
+    papers = [*seeds, work("W1", "Unlearning shared"), work("W2", "Unlearning lone")]
+    links = [*((f"W1{number}", "W1") for number in range(5)), ("W10", "W2")]
+    names = [item.openalex_id for item in seeds]
+    _, status, graph = search(papers, links, seeds=names)
+    report = open(status["files"]["REPORT.md"]).read()
+    assert "**Level 1: levelling off.** On average, a starting paper is linked to 1.2 of the papers found here, " \
+           "and 0.2 of them (17%) are linked to no other starting paper." in report
+    assert graph["levelling"][0]["result"] == "levelling off"
+    _, status, graph = search(papers, links, "--max-papers", "6", seeds=names)
+    assert "no statement**, because the search ended before" in open(status["files"]["REPORT.md"]).read()
 
 
 def test_older_runs_warn_about_citations_that_may_be_reversed(search, tmp_path, capsys):
@@ -538,6 +552,30 @@ def test_grid_counts_papers_per_pair_of_categories(search, capsys):
     assert "1 paper without an abstract" in text and "gap" not in text
 
 
+def test_grid_names_weak_links_and_what_connects_them(search, capsys):
+    """Twelve papers on agents and twelve on vision each cite the older papers of their own topic."""
+    papers, links = [work("W1", "Unlearning seed", year=2020)], []
+    for digit, topic in ((2, "agent"), (3, "vlm")):
+        old = [f"W{digit}0{number}" for number in range(5)]
+        papers += [work(name, f"Unlearning {topic} {name}", year=2021, refs=["W1"]) for name in old]
+        papers += [work(f"W{digit}1{number}", f"New unlearning {topic} {number}", refs=["W1", *old]) for number in range(9)]
+    papers.append(work("W400", "Unlearning agent and vlm", refs=["W1", "W200", "W300"]))
+    papers[-2].referenced_works.append("W201")
+    links = [(item.openalex_id, "W1") for item in papers[1:]]
+    search(papers, links)
+    options = ["--row", "Agent=agent", "--row", "VLM=vlm", "--row", "Cells=cells"]
+    main(["grid", *options, "--json"])
+    result = json.loads(capsys.readouterr().out)["links"]
+    weak = result["rows"][0]
+    assert (weak["first"], weak["second"], weak["result"], weak["papers_in_both"], weak["citations"]) == ("Agent", "VLM", "weak", 1, 1)
+    assert [item["title"] for item in weak["connected_by"]["papers_in_both"]] == ["Unlearning agent and vlm"]
+    assert weak["connected_by"]["citations"][0]["cited_id"] == "openalex:W201"
+    assert [item["result"] for item in result["rows"][1:]] == ["too few to judge"] * 2 and result["columns"] == []
+    main(["grid", *options])
+    text = capsys.readouterr().out
+    assert "| Agent and VLM | 1 | 1 |" in text and "- Unlearning agent and vlm (2024), in both" in text and "gap" not in text
+
+
 def test_grid_without_columns_and_with_bad_filters(search, capsys):
     search(GRID, GRID_LINKS)
     assert main(["grid", "--row", "Control=control"]) == 0
@@ -571,3 +609,73 @@ def test_many_seeds_are_looked_up_together_and_missing_ones_again(search):
     code, status, graph = search(papers, [("W1", "W2")], "--direction", "backward", seeds=(*seeds, "W9"))
     assert search.world.seeds_asked == [(*seeds, "W9"), "W9"]
     assert status["seeds"] == 6 and [item["input"] for item in status["seed_problems"]] == ["W9"]
+
+
+# --- the order in which papers are added --------------------------------------------------
+
+
+# W1 and W2 are starting papers. W3 is cited, the others cite. W5 is linked to both, W2 only by its own list.
+QUEUE = [work("W1", "Unlearning one"), work("W2", "Unlearning two", authors=["Alan Turing"]), work("W3", "Unlearning old", cited=0),
+         work("W4", "Unlearning popular", cited=90, refs=["W1"]), work("W5", "Unlearning both", cited=3, refs=["W1", "W2"]),
+         work("W6", "Unlearning other", cited=50, refs=["W2"])]
+QUEUE_LINKS = [("W1", "W3"), ("W4", "W1"), ("W5", "W1"), ("W5", "W2"), ("W6", "W2")]
+
+
+def added(graph):
+    return {item["id"].removeprefix("openalex:") for item in graph["papers"] if not item["seed"]}
+
+
+def test_cited_papers_then_links_then_citations_decide_what_a_pause_leaves(search):
+    for limit, expected in ((3, {"W3"}), (4, {"W3", "W5"}), (5, {"W3", "W5", "W4"})):
+        code, status, _ = search(QUEUE, QUEUE_LINKS, "--pause-at", str(limit), seeds=("W1", "W2"))
+        assert code == 3 and status["papers_waiting"] == 6 - limit
+        _, status, graph = search(QUEUE, QUEUE_LINKS, command=["stop"])
+        assert added(graph) == expected
+
+
+def test_a_pause_changes_nothing_in_the_result(search):
+    _, _, whole = search(QUEUE, QUEUE_LINKS, "--level", "2", seeds=("W1", "W2"))
+    search(QUEUE, QUEUE_LINKS, "--level", "2", "--pause-at", "4", seeds=("W1", "W2"))
+    _, _, graph = search(QUEUE, QUEUE_LINKS, command=["continue"])
+    assert graph["papers"] == whole["papers"] and graph["citations"] == whole["citations"]
+    assert edges(graph) == set(QUEUE_LINKS)
+
+
+def test_the_maximum_stops_lookups_and_keeps_the_best_of_what_was_found(search):
+    code, status, graph = search(QUEUE, QUEUE_LINKS, "--max-papers", "4", seeds=("W1", "W2"))
+    # The third lookup, the papers that cite W1, finds more than enough. W2's citing papers are not looked up,
+    # but W5 is known to cite W2 from its own list, so it is preferred to the far more cited W4.
+    assert search.world.calls == [("backward", ("W1",)), ("backward", ("W2",)), ("forward", ("W1",))]
+    assert code == 4 and added(graph) == {"W3", "W5"} and status["papers_not_added"] == 1
+    [reason] = status["incomplete_because"]
+    assert reason["reason"] == "level_paper_capacity" and "1 of 2 starting papers" in reason["meaning"]
+
+
+def test_a_maximum_that_the_last_lookup_reaches_leaves_nothing_unsearched(search):
+    code, status, graph = search(QUEUE, QUEUE_LINKS, "--max-papers", "5", seeds=("W1", "W2"), )
+    assert code == 4 and added(graph) == {"W3", "W5", "W4"}
+    code, status, graph = search(QUEUE[:1] + QUEUE[3:5], [("W4", "W1"), ("W5", "W1")], "--max-papers", "2")
+    [reason] = status["incomplete_because"]
+    assert code == 4 and status["papers_not_added"] == 1 and "not completely" not in reason["meaning"]
+
+
+def test_deeper_levels_prefer_links_to_the_graph_and_look_up_citing_papers_first(search):
+    papers = [work("W1", "Unlearning seed"), work("W2", "Unlearning two", refs=["W1"]), work("W3", "Unlearning three", refs=["W1"]),
+              work("W4", "Unlearning popular", cited=90, refs=["W2"]), work("W5", "Unlearning linked", refs=["W2", "W3"]),
+              work("W6", "Unlearning base", cited=0)]
+    links = [("W2", "W1"), ("W3", "W1"), ("W4", "W2"), ("W5", "W2"), ("W5", "W3"), ("W3", "W6")]
+    search(papers, links, "--level", "2", "--pause-at", "5")
+    assert [name for name, _ in search.world.calls] == ["backward", "forward", "forward", "forward", "backward", "backward"]
+    _, _, graph = search(papers, links, command=["stop"])
+    assert added(graph) == {"W2", "W3", "W6", "W5"}
+
+
+def test_a_run_of_an_older_version_keeps_its_lookup_order(search, monkeypatch):
+    original = runner_module.DiscoveryRunner._collect_frontier
+
+    def older(self, session, run, provider, checkpoint):
+        return original(self, session, run, provider, {**checkpoint, "retrieval_order": "direction_first"})
+    monkeypatch.setattr(runner_module.DiscoveryRunner, "_collect_frontier", older)
+    code, _, graph = search(QUEUE, QUEUE_LINKS, seeds=("W1", "W2"))
+    assert [name for name, _ in search.world.calls] == ["forward", "forward", "backward", "backward"]
+    assert code == 0 and edges(graph) == set(QUEUE_LINKS)

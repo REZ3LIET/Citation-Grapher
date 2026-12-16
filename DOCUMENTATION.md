@@ -64,7 +64,7 @@ ambiguous or unresolved. Repeated papers are merged.
 | `run`, `status`, `stop`, `resume`, `continue`, `expand` | Start and control a run |
 | `papers`, `show`, `path` | Ask questions about a finished run |
 | `known` | Mark the papers that the user already has |
-| `grid` | Count papers per pair of the user's own categories |
+| `grid` | Count papers per pair of the user's own categories, and find weak links between them |
 | `render` | Rebuild the page, the report and `graph.json` |
 | `key` | Show or set where the optional OpenAlex key is kept |
 | `cache` | Show or remove the saved answers of the paper databases |
@@ -220,12 +220,17 @@ matched + unchecked, unless the maximum or `stop` left some out (`papers_not_add
 Dropped papers are listed in `rejected.csv`.
 
 - **Direction:** `both` (default), `forward` (papers that cite) or `backward`
-  (papers that are cited). With `both`, citing papers are looked up first.
-- **Order:** within a level, papers are added best-cited first, then newest first.
-  Papers with an unknown citation count come last. Several seeds take turns. At a
-  pause, the waiting papers are therefore the less-cited ones.
-- **Maximum:** collection ends as soon as enough papers were found to reach it, so
-  lookups that were still open are not made.
+  (papers that are cited). With `both`, the references of the seeds are looked up
+  first. Deeper levels start with citing papers, because the many reference lists there
+  could use up the request limit.
+- **Order:** within a level, cited papers are added first, then citing papers. In both
+  groups, papers with the most links to the graph so far come first (on level 1, links to
+  seeds), then the most cited, then the newest. Links are also taken from saved reference
+  lists, so they count before both papers were looked up. Seeds do not take turns: at a
+  pause, a seed on a separate topic may have few papers yet.
+- **Maximum:** it saves time, so no further lookups are made once enough papers are found.
+  The best papers of all answers so far are added, and the report says how many seeds
+  were not completely looked up.
 - **Seeds** are always kept, but a seed outside the year range is not used. A run
   fails only if no seed can be used.
 - **Last step:** citations between all kept papers are completed, and each paper is
@@ -326,10 +331,40 @@ not searched, so a result is never presented as complete when it is not:
 - Rejected papers are listed, the ones with the most links to seeds first, because
   they show which words the filter lacks.
 - For each level, the report shows how many papers were new and how many were reached
-  from several seeds. High overlap is a hint that the search is levelling off.
+  from several seeds, and says whether the search is levelling off (section 7.1).
 - Papers without a usable abstract are kept as `unchecked` and counted separately.
 - Seeds that could not be used are listed with the reason.
 - `literature_coverage_complete` is always false, because no database is complete.
+
+### 7.1 Levelling off
+
+The measure is the share of links that lead to a paper found through **no other** searched
+paper of the same level. It estimates how likely the next find is a new paper, and does
+not depend on the order of the searched papers.
+
+| Share | Result |
+|---|---|
+| 50% or more | still finding many new papers |
+| 20% to 50% | slowing down |
+| under 20% | levelling off |
+
+There is no statement if the level was not completed, fewer than 5 papers were followed,
+more than a tenth of the lookups gave no answer, or less than half of the known citations
+were collected. The result covers only papers that match the filter and are linked by
+citations, so it is a hint and no proof.
+
+### 7.2 Weak links between categories
+
+For two categories, `grid` counts the citations between papers that are in only one of
+them. It compares this with the number to expect if papers cited without regard to the
+categories, given how much each paper cites, how often papers are cited here, and that
+later papers cannot be cited. Fewer than half of the expected citations is a weak link.
+With fewer than 10 expected, the pair is not judged.
+
+Missing data must not look like a weak link. Only papers with a known reference list
+count as citing, and only papers with an OpenAlex ID as cited. If that leaves less than
+half of a category, the pair is not judged. Seeds are left out, because the search itself
+created their links. Why a link is weak is for the researcher to find out.
 
 ## 8. Results
 
@@ -365,10 +400,17 @@ Papers can be sorted by separate signals; there is no combined score:
 - citations in the graph or overall, year, or title.
 
 `known` compares the graph with the user's own lists by ID, then by exact title. The
-list is saved with the run, so it still applies after `expand`. `grid` counts papers
+list is saved with the run, so it still applies after `expand`. It also reads PDFs and
+folders of PDFs, without requests. A PDF is recognized by its own arXiv ID together with
+the title, by its built-in title, or by a title on the first page that is followed by the
+first author. Anything else is reported as unclear or as not in the graph. The beginning
+of the first page is saved in the run folder (`known.json`).
+
+`grid` counts papers
 per pair of categories, each written as a keyword filter. Next to each count it gives
 the rejected papers whose title fits, because a cell may be empty only because of the
-run's filter.
+run's filter. It also compares the rows with each other, and the columns with each other
+(section 7.2).
 
 `path` gives the shortest chain of citations, in either direction, and says who
 cites whom.

@@ -1,4 +1,4 @@
-from .scheduler import Candidate, schedule_balanced
+from .scheduler import Candidate, in_order
 
-__all__ = ["Candidate", "schedule_balanced"]
+__all__ = ["Candidate", "in_order"]
 

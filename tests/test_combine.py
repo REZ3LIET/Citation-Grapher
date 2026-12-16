@@ -191,7 +191,7 @@ def test_an_interrupted_combination_ends_the_same(search):
     links = [("W3", "W1"), ("W3", "W2")]
     listed = {"W1": [second("Unlearning four", doi="10.1000/four")], "W2": [second("Unlearning five", arxiv="2401.00005")]}
     _, _, whole = search(papers, links, seeds=("W1", "W2"), base=having(listed=listed))
-    for stop_at in (2, 4):
+    for stop_at in (4, 6):  # both reference lists come first
         base = having(listed=listed)
         original = base.semantic_scholar_citing
 

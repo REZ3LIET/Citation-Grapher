@@ -96,7 +96,7 @@ Level 1 from a few seeds usually takes under a minute. For level 2 or 3, or more
 citation-grapher status --json
 ```
 
-Other options: `--direction forward` (only papers that cite the seeds) or `backward` (only papers the seeds cite), `--max-papers` (default 1000, the hard end of a run), `--name`. If the user already mentioned a library or reading list of their own, add `--known my-library.bib` to mark what is new to them. Answers of the databases are reused for 24 hours, so trying another filter is quick; add `--fresh` only if the user wants the newest papers.
+Other options: `--direction forward` (only papers that cite the seeds) or `backward` (only papers the seeds cite), `--max-papers` (default 1000, the hard end of a run), `--name`. If the user already mentioned a library or reading list of their own, add `--known my-library.bib` (a list, or a folder of PDFs) to mark what is new to them. Answers of the databases are reused for 24 hours, so trying another filter is quick; add `--fresh` only if the user wants the newest papers.
 
 | Exit code | `state` | What to do |
 |---|---|---|
@@ -107,7 +107,7 @@ Other options: `--direction forward` (only papers that cite the seeds) or `backw
 | 3 | `paused` | Ask the user (below) |
 | 4 | `partial` | Go to step 4 and explain `incomplete_because` |
 
-**At a pause**, tell the user how many papers are kept (`papers_kept`) and how many more are waiting (`papers_waiting`). Papers are added best-cited first, so the waiting ones have fewer citations. Ask whether to continue, continue to a new limit, or stop. Then run one of:
+**At a pause**, tell the user how many papers are kept (`papers_kept`) and how many more are waiting (`papers_waiting`). Papers that the seeds cite are added first, then citing papers: those linked to the most seeds (or, on deeper levels, to the most papers in the graph), then the most cited, then the newest. So the waiting ones have fewer links or citations. Ask whether to continue, continue to a new limit, or stop. Then run one of:
 
 ```bash
 citation-grapher continue --json
@@ -122,6 +122,7 @@ Read `REPORT.md` from `files`. Tell the user, briefly:
 - how many papers were kept, checked and rejected. Kept = seeds + matched + unchecked. In `keyword_counts`, `found_again` papers were already in the graph, and `versions_merged` are second versions of a kept paper. If `papers_not_added` is there, that many more were found but left out by the limit;
 - the papers closest to the seeds and the most-cited ones within the graph, with their years and citation counts, and any pattern you see;
 - what is missing, and how well each seed was searched (the table "How well this was searched", all rows in `coverage.csv`). Both OpenAlex and Semantic Scholar were asked about the seeds. If the user wants to rely on a citation that only one of them reports ("Where the two databases differ"), suggest checking it in the paper;
+- whether the search is levelling off ("Is the search levelling off?" in the report), with its numbers. If it says "no statement", give the reason instead of judging yourself. "Still finding many new papers" is a reason to suggest more seeds or a higher limit;
 - rejected papers that seem to belong to the topic. Read the top of the list below. If their titles share a word that the filter lacks, suggest a wider filter;
 - pairs under "Duplicates" in the report that may be the same paper. The tool does not merge those;
 - the full path of `graph.html`, which opens in any browser without a connection.
@@ -153,10 +154,10 @@ citation-grapher path "Negative Preference Optimization" "Large Language Model U
 - If a name fits several papers, the command returns `candidates`; use an `id`.
 - The folder also has `papers.csv`, `rejected.csv`, `coverage.csv`, `citations.csv`, `graph.graphml` and `graph.json` for other tools.
 
-**Papers the user already has.** Compare the graph with their own lists (`.bib`, `.csv`, `.tsv`, `.json`, `.txt`, `.md`), then list only what is new. Tell them about entries in `unclear`:
+**Papers the user already has.** Compare the graph with their own lists (`.bib`, `.csv`, `.tsv`, `.json`, `.txt`, `.md`), PDFs or folders of PDFs, then list only what is new. Name everything in one command, because each call replaces the earlier list. Tell them about entries in `unclear`:
 
 ```bash
-citation-grapher known my-library.bib --json
+citation-grapher known my-library.bib ~/papers --json
 citation-grapher papers --new --limit 20 --json
 ```
 
@@ -167,3 +168,5 @@ citation-grapher grid --row "Privacy=privacy, private" --row "Copyright=copyrigh
 ```
 
 For a cell with few or no papers, say "none found in this graph", never "gap". Give `rejected_by_title` (the run's filter may have removed them), `seeds_not_fully_searched` and `judged_by_title_only` with it, and suggest a search for that cell.
+
+`links` in the same answer compares the rows with each other, and the columns with each other: the `citations` between them and how many are expected (`expected_citations`). Tell the user about pairs with the result `weak` and what connects them (`connected_by`). Say "cite each other less than expected in this graph". Do not explain why unless the abstracts show it, and do not call it a gap: judging that is the researcher's job. "Too few to judge" and "not judged" say nothing about the link.

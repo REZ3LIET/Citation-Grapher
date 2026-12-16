@@ -19,6 +19,8 @@ pipx install /path/to/Citation-Grapher
 
 **`application_collection_budget`.** A paper has more citations than one lookup collects (the 300 best-cited citing papers by default). The user can raise this for a new run with the environment variable `CITATION_GRAPHER_MAX_PAGES_PER_QUERY` (100 papers per page, up to 600 papers).
 
+**`level_paper_capacity`.** The run reached its maximum number of papers and stopped looking up citations to save time. The text says how many seeds were not completely looked up. Start a new run with a higher `--max-papers`, a narrower filter or fewer seeds. Answers of the same day are reused, so this is quick.
+
 **`insufficient_resolved_seeds`.** No seed could be used. Usually the year range leaves out the seeds; see `seed_problems`.
 
 **"already being processed".** Another process is working on this run. Use `citation-grapher status`, or `citation-grapher stop` to end it. A stop takes effect after the current lookup.

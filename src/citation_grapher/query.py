@@ -8,6 +8,7 @@ from pathlib import Path
 
 import networkx as nx
 
+from .links import Links
 from .providers.openalex import normalized_text
 from .ranking import DEFAULT_SORT, SORT_KEYS, ranked
 from .render.graph_json import FORMAT, KIND
@@ -119,6 +120,33 @@ def _categories(texts: list[str], kind: str) -> list[tuple[str, object]]:
     return result
 
 
+def _category_links(graph: dict, categories: list[tuple[str, set[str]]], limit: int) -> list[dict]:
+    """Every pair of the categories, the weakly linked ones first."""
+    links = Links(graph)
+    by_id = {paper["id"]: paper for paper in graph["papers"]}
+    result = []
+    for index, (first, first_ids) in enumerate(categories):
+        for second, second_ids in categories[index + 1:]:
+            pair = links.compare(first_ids, second_ids)
+            both = ranked([by_id[key] for key in pair["in_both"]])
+            across = sorted(pair["citations"], key=lambda item: (-by_id[item[1]]["cited_in_graph"], item))
+            # One example per cited paper first: a single popular paper says little about the whole link.
+            examples = {target: (source, target) for source, target in reversed(across)}
+            across.sort(key=lambda item: examples[item[1]] != item)
+            cut = limit or None
+            result.append({
+                "first": first, "second": second, "result": pair["result"], "papers_in_both": len(both),
+                "citations": len(across), "expected_citations": round(pair["expected"]),
+                # Who connects the two, for the pairs where one wants to know.
+                "connected_by": {
+                    "papers_in_both": [{key: paper[key] for key in ("id", "title", "year")} for paper in both[:cut]],
+                    "citations": [{"citing": by_id[source]["title"], "citing_id": source, "cited": by_id[target]["title"],
+                                   "cited_id": target} for source, target in across[:cut]],
+                } if pair["result"] == "weak" else None,
+            })
+    return sorted(result, key=lambda item: item["result"] != "weak")
+
+
 def grid(graph: dict, row_texts: list[str], column_texts: list[str], limit: int = 5) -> dict:
     """Papers per pair of categories. Each category is a keyword filter, and a paper can fit several.
 
@@ -149,10 +177,16 @@ def grid(graph: dict, row_texts: list[str], column_texts: list[str], limit: int 
                                          for in_rows, in_columns in left_out),
                 "top": short(fitting),
             })
+    def members(categories, position):
+        return [(name, {entry[0]["id"] for entry in kept if name in entry[position]}) for name, _ in categories]
+
     outside = [paper for paper, in_rows, in_columns in kept if not in_rows or (columns and not in_columns)]
     followed = [item["citing"] for item in graph["coverage"] if item["seed"] and item["citing"]]
     return {
         "rows": [name for name, _ in table_rows], "columns": [name for name, _ in columns], "cells": cells,
+        # Rows with columns need no comparison: the cells count the papers that they share.
+        "links": {"rows": _category_links(graph, members(table_rows, 1), limit),
+                  "columns": _category_links(graph, members(columns, 2), limit)},
         "papers": len(kept), "in_no_cell": len(outside), "in_no_cell_top": short(outside),
         "judged_by_title_only": sum(not paper["abstract"] for paper, _, _ in kept),
         "rejected_titles_compared": len(left_out), "rejected_without_title": len(by_keywords) - len(left_out),

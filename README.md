@@ -7,7 +7,6 @@
 [![License: Apache 2.0](https://img.shields.io/badge/license-Apache_2.0-2a78d6)](LICENSE)
 [![Python 3.10+](https://img.shields.io/badge/python-3.10+-2a78d6)](https://www.python.org/downloads/)
 [![Claude Code skill](https://img.shields.io/badge/Claude_Code-skill-eb6834)](#quick-start)
-[![No API key needed](https://img.shields.io/badge/API_key-not_needed-1a7f37)](#pros-and-cons)
 
 [Quick start](#quick-start) · [Using the skill](#using-the-skill) · [What you get](#what-you-get) · [Pros and cons](#pros-and-cons) · [Contributing](#contributing)
 

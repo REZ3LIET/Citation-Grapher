@@ -1,75 +1,232 @@
+<div align="center">
+
 # Citation Grapher
 
-A skill that lets an AI agent build and explore citation graphs for you. Give it one or more papers. It follows their citations forward and backward, keeps only the papers that match your keywords, and answers questions from the result.
+**Give your AI agent one paper. Get back a map of the research around it.**
 
-It works with Claude Code. The same skill file also installs for Codex and other agents that read `SKILL.md` skills, but it has not been tested there yet. It uses free public databases (OpenAlex, arXiv, ACL Anthology, Semantic Scholar) and needs no API key. If you have a free OpenAlex key, it can use that.
+[![License: Apache 2.0](https://img.shields.io/badge/license-Apache_2.0-2a78d6)](LICENSE)
+[![Python 3.10+](https://img.shields.io/badge/python-3.10+-2a78d6)](https://www.python.org/downloads/)
+[![Claude Code skill](https://img.shields.io/badge/Claude_Code-skill-eb6834)](#quick-start)
+[![No API key needed](https://img.shields.io/badge/API_key-not_needed-1a7f37)](#pros-and-cons)
 
-## Install
+[Quick start](#quick-start) · [Using the skill](#using-the-skill) · [What you get](#what-you-get) · [Pros and cons](#pros-and-cons) · [Contributing](#contributing)
 
-You need Python 3.10 or newer, and [uv](https://docs.astral.sh/uv/) or pipx.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/graph-dark.png">
+  <img src="docs/images/graph-light.png" alt="An interactive citation graph of 167 papers around one orange seed paper, with a search box, keyword buttons and a list of the most-cited papers" width="900">
+</picture>
+
+<sub>A real result. One paper in, 332 papers checked, 167 kept, 1,502 citations mapped. The search took a few seconds.</sub>
+
+</div>
+
+## Why use it
+
+Finding related work usually means opening one reference list after another and losing track of what you have already seen. Citation Grapher is a skill that lets an AI agent do that part, under your rules.
+
+- **Start from a paper you already know.** Give a title, a link, a reading list or a folder of PDFs.
+- **Look both ways.** See the work a paper builds on and the work that came after it.
+- **You decide what is relevant.** Papers that don't match your keywords are left out, and their IDs are saved so you can check them.
+- **Ask questions about the result.** The agent answers from the saved graph, not from memory.
+
+## Quick start
+
+You need [Claude Code](https://claude.com/claude-code), Python 3.10 or newer, and [uv](https://docs.astral.sh/uv/) (or pipx).
 
 ```bash
-git clone <this repository>
-uv tool install ./Citation-Grapher      # or: pipx install ./Citation-Grapher
-citation-grapher install                # adds the skill to Claude Code
+uv tool install git+https://github.com/REZ3LIET/Citation-Grapher
+citation-grapher install
 ```
 
-Use `citation-grapher install --platform codex` or `--platform agents` for other agents, and `--project` to install for one project only. `citation-grapher uninstall` removes the skill.
+The second command adds the skill to Claude Code. Start a new session and type:
 
-## Use
+```
+/citation-grapher "Large Language Model Unlearning"
+```
 
-Start a new Claude Code session and type one of these:
+That's all. Searching needs no API key and no extra account.
+
+## Using the skill
+
+### 1. Give it papers
 
 ```
 /citation-grapher "Large Language Model Unlearning"
 /citation-grapher https://arxiv.org/abs/2310.10683
-/citation-grapher papers.csv
+/citation-grapher reading-list.csv
+/citation-grapher my-pdfs/
 ```
 
-Lists can be CSV, TSV, JSON, text, Markdown, BibTeX, a PDF, or a folder of PDFs. PDFs are read on your computer and never uploaded.
+Links and IDs can come from arXiv, DOI, OpenAlex or ACL Anthology. Lists can be CSV, TSV, JSON, text, Markdown or BibTeX. If a title fits more than one paper, the agent shows you the choices.
 
-The first time, the agent asks whether you have an OpenAlex API key. If you do, tell it which file or environment variable holds the key. Do not paste the key into the chat. The tool remembers the place, not the key.
+### 2. Answer four questions
 
-The agent then:
+| Question | What it controls | Good first answer |
+|---|---|---|
+| **Keywords** | Which papers stay in the graph | One of the filters the agent suggests |
+| **Years** | The earliest and latest year | A range that includes your starting paper |
+| **Level** | How many citation steps to follow, from 1 to 3 | 1. You can go deeper later |
+| **Paper limit** | When to pause and ask you before going on | 500 |
 
-1. finds the papers, and asks when a title is unclear;
-2. asks for **keywords**, **years**, **level** (how many citation steps to follow) and a **paper limit**;
-3. runs the search, and pauses at your limit to ask before it goes on;
-4. summarizes the result, says what is missing, and answers your questions.
+### 3. Explore
 
-A keyword filter looks like this. Commas mean "any of":
+The agent runs the search, summarizes what it found and what is missing, and gives you the graph. Then keep asking:
 
-```
-(unlearning, attribution) AND ((llm, large language model) NOT (vlm, mllm))
-```
+> - Which papers do the others here cite most?
+> - What was published in 2026?
+> - Which of these papers discuss privacy?
+> - How is *Offset Unlearning* connected to *Who's Harry Potter?*
+> - Go one level deeper.
+
+<details>
+<summary><b>See an example conversation</b></summary>
+
+<br>
+
+Shortened and reworded, with the numbers from the graph pictured above.
+
+> **You:** `/citation-grapher https://arxiv.org/abs/2310.10683`
+>
+> **Agent:** Found *Large Language Model Unlearning* (Yuanshun Yao et al., 2024). Which keywords, years, level and paper limit do you want?
+>
+> **You:** `(unlearning, attribution) AND ((llm, large language model) NOT (vlm, mllm))`, 2020 to 2026, level 1, limit 500.
+>
+> **Agent:** I checked 332 papers. The graph has 167: your starting paper and 166 others. The papers cited most within it are:
+>
+> 1. *Negative Preference Optimization* (2024), cited by 105 papers here
+> 2. *Rethinking machine unlearning for large language models* (2025), 96
+> 3. *Who's Harry Potter? Approximate Unlearning in LLMs* (2023), 91
+>
+> Two things to know: your paper has 653 citing papers, and I collected the 300 with the most citations. Also, 10 papers have no usable abstract, so they are kept but marked as unchecked.
+>
+> **You:** How is *Offset Unlearning* connected to *Who's Harry Potter?*
+>
+> **Agent:** Directly. *Offset Unlearning for Large Language Models* (2025) cites it.
+
+</details>
+
+<details>
+<summary><b>Write your own keyword filter</b></summary>
+
+<br>
+
+A filter is checked against each paper's title and abstract.
+
+| Write | Meaning |
+|---|---|
+| `unlearning, attribution` | Any of these |
+| `unlearning AND llm` | Both |
+| `llm NOT vlm` | The first, without the second |
+| `(unlearning, forgetting) AND (llm, language model)` | At least one from each group |
+| `unlearn*` | Any word that starts with this |
+
+Write `AND`, `OR` and `NOT` in capitals. Plurals and upper or lower case don't matter. A good filter has one group per idea, and each group lists the different words authors use for it. Two groups are usually enough.
+
+</details>
 
 ## What you get
 
-Each run has its own folder in `citation-grapher-out/`:
+Select a paper to see its abstract, its link, and every paper here that it cites or that cites it.
 
-| File | Content |
+<div align="center">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/paper-selected-dark.png">
+  <img src="docs/images/paper-selected-light.png" alt="One selected paper with its citations highlighted in the graph, and its abstract, keywords and link in the side panel" width="900">
+</picture>
+</div>
+
+<br>
+
+Each search has its own folder inside `citation-grapher-out/`:
+
+| File | Use it to |
 |---|---|
-| `graph.html` | Interactive graph. Opens in any browser, without a connection |
-| `REPORT.md` | Summary, most-cited papers, and what is missing |
-| `graph.json` | The complete result, used for follow-up questions |
-| `papers.csv`, `citations.csv`, `graph.graphml` | For spreadsheets, Gephi and other tools |
-| `run_metadata.json` | Settings, coverage and every rejected paper |
+| `graph.html` | Explore the graph in any browser, even offline |
+| `REPORT.md` | Read the summary, the most-cited papers and what is missing |
+| `papers.csv`, `citations.csv` | Sort and filter in a spreadsheet |
+| `graph.graphml` | Continue in Gephi or another network tool |
+| `graph.json` | Let the agent answer more questions later |
+| `run_metadata.json` | Check the settings and the IDs of rejected papers |
+
+## Pros and cons
+
+| 👍 Pros | 👎 Cons |
+|---|---|
+| Searches are free and need no API key or extra account | Without a key, everyone on your network shares a small daily allowance |
+| Your keywords decide what stays, and the IDs of rejected papers are saved | Keywords are matched with titles and abstracts, not the full text, so a narrow filter can miss relevant papers |
+| Follows citations in both directions, up to 3 steps | Collects at most 300 citing papers for each paper, most cited first, so very new papers can be left out |
+| Asks when a title is unclear instead of guessing | Needs an AI agent and Python, and has been tested only with Claude Code |
+| Reports the gaps it knows about in every graph | No citation database is complete, so a missing link doesn't prove that there is none |
+| PDFs are read on your computer, and the files are not sent to the paper databases | If the tool can't identify a PDF, your agent may read its first page |
+| The graph opens offline, and the data exports to other tools | It shows how papers are connected. You still have to read them |
+
+**A good fit for** starting a related-work section, getting to know a new topic, or finding what followed a paper.
+
+**Not a good fit for** tracking this week's papers, or as the only source for a systematic review.
 
 ## How it works
 
 ```mermaid
 flowchart LR
-    A["Papers<br/>title · URL · list · PDFs"] --> B["resolve<br/>ask when unclear"]
-    B --> C["Four questions<br/>keywords · years · level · limit"]
-    C --> D["run<br/>follow citations,<br/>keep matching papers"]
-    D -- "limit reached" --> E["Ask: continue or stop?"]
-    E --> D
-    D --> F["graph.html · REPORT.md · graph.json"]
-    F --> G["papers · show · path<br/>answer questions"]
-    D -. "expand: next level" .-> D
+    A["Your papers"] --> B["Find them in<br/>open databases"]
+    B --> C["Follow citations<br/>both ways"]
+    C --> D{"Match your<br/>keywords and years?"}
+    D -- yes --> E["Keep"]
+    D -- no --> F["Leave out,<br/>save the ID"]
+    E -- next level --> C
+    E --> G["Graph, report<br/>and answers"]
 ```
 
-## Use it without an agent
+The data comes from [OpenAlex](https://openalex.org), [arXiv](https://arxiv.org), the [ACL Anthology](https://aclanthology.org) and [Semantic Scholar](https://www.semanticscholar.org). Every link in the graph is a citation found in one of them. Keywords only filter papers; they never create links.
+
+## Contributing
+
+This project gets better when researchers use it on their own topics. You don't have to write code to help:
+
+- **Report a problem:** a wrong paper, a missing citation, or a step where the agent got confused. [Open an issue](https://github.com/REZ3LIET/Citation-Grapher/issues).
+- **Suggest a feature** that would help your literature searches.
+- **Share a keyword filter** that worked well in your field.
+
+If you do write code, good places to start are testing the skill with Codex or another agent, adding a paper source, or picking an item from [TODO.md](TODO.md). [CONTRIBUTING.md](CONTRIBUTING.md) explains how to set up the project and send a change.
+
+## More
+
+<details>
+<summary><b>Use a free OpenAlex key for larger searches</b></summary>
+
+<br>
+
+Without a key, everyone on the same network address shares an allowance of roughly 1,000 citation lookups or 100 title searches a day. If it runs out, finished work is kept. A free [OpenAlex key](https://openalex.org/settings/api-key) gives you about ten times as much, for you alone.
+
+The agent asks about this once. Tell it which file or environment variable holds the key, and don't paste the key into the chat. The tool remembers only the place. You can also set it yourself:
+
+```bash
+citation-grapher key --from ~/.secrets/openalex.env
+```
+
+</details>
+
+<details>
+<summary><b>Use it with another agent, update it, or remove it</b></summary>
+
+<br>
+
+The skill is one `SKILL.md` file with no Claude-specific parts. It also installs for Codex and for agents that read `~/.agents/skills`, but nobody has tested it there yet.
+
+```bash
+citation-grapher install --platform codex
+citation-grapher install --platform agents
+citation-grapher install --project
+```
+
+`--project` installs the skill for the current project only. To update, run `uv tool upgrade citation-grapher` and then `citation-grapher install` again. `citation-grapher uninstall` removes the skill.
+
+</details>
+
+<details>
+<summary><b>Use it without an agent</b></summary>
+
+<br>
 
 Every step is a normal command:
 
@@ -81,18 +238,8 @@ citation-grapher papers --sort cited-here --limit 10
 
 Run `citation-grapher --help` for the rest.
 
-## Limits
+</details>
 
-- OpenAlex gives everyone on the same network address one small free allowance per day: roughly 1,000 citation lookups or 100 title searches. Large runs can use it up. Finished work is kept. A free key has about ten times as much, and you do not share it.
-- For a paper with many citations, only the 300 best-cited citing papers are collected. The report says when this happens.
-- Keywords are compared with titles and abstracts, not the full text.
-- No citation database is complete.
+[Detailed behavior](DOCUMENTATION.md) · [Changelog](CHANGELOG.md) · [Planned work](TODO.md) · [Earlier web version](https://github.com/REZ3LIET/Citation-Grapher/tree/backup_v1_dec16)
 
-## Develop
-
-```bash
-uv venv && uv pip install -e '.[dev]'
-.venv/bin/python -m pytest
-```
-
-See `DOCUMENTATION.md` for behavior, `CHANGELOG.md` for history and `TODO.md` for plans. The earlier web application is on the branch `backup_v1_dec16`.
+Released under the [Apache 2.0 license](LICENSE).

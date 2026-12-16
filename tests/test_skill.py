@@ -2,6 +2,7 @@ import json
 import re
 import shlex
 from importlib import resources
+from pathlib import Path
 
 import pytest
 
@@ -28,18 +29,39 @@ def call(capsys, *argv):
     return code, json.loads(capsys.readouterr().out)
 
 
-def commands():
-    for name, text in TEXTS.items():
+ROOT = Path(__file__).parent.parent
+GUIDES = {name: (ROOT / name).read_text(encoding="utf-8") for name in ("README.md", "CONTRIBUTING.md")}
+
+
+def commands(texts):
+    for text in texts.values():
         blocks = re.findall(r"```bash\n(.*?)```", text, re.S)
         for line in "\n".join(blocks).splitlines():
             if line.startswith("citation-grapher "):
                 yield pytest.param(line, id=line[:60])
 
 
-@pytest.mark.parametrize("line", commands())
+@pytest.mark.parametrize("line", commands(TEXTS))
 def test_every_documented_command_is_accepted_by_the_cli(line):
     args = build_parser().parse_args(shlex.split(line)[1:])
     assert args.json
+
+
+@pytest.mark.parametrize("line", commands(GUIDES))
+def test_every_command_in_the_readme_is_accepted_by_the_cli(line):
+    build_parser().parse_args(shlex.split(line)[1:])
+
+
+def test_links_and_images_in_the_guides_exist():
+    for name, text in GUIDES.items():
+        targets = re.findall(r"\]\(([^)\s]+)\)", text) + re.findall(r'(?:src|srcset)="([^"]+)"', text)
+        headings = {re.sub(r"[^\w -]", "", title).strip().lower().replace(" ", "-")
+                    for title in re.findall(r"^#+ (.+)$", text, re.M)}
+        for target in targets:
+            if target.startswith("#"):
+                assert target[1:] in headings, f"{name}: {target}"
+            elif not target.startswith("https://"):
+                assert (ROOT / target).is_file(), f"{name}: {target}"
 
 
 def test_every_option_and_file_named_in_the_skill_exists():

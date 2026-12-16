@@ -217,6 +217,25 @@ the sample search keeps 167 papers: fewer from 2026 (42, was 75) and more from 2
 
 **Not checked:** a real OpenAlex key, because none was available.
 
+### Step 9 — README for researchers (2026-12-16)
+
+**Why:** the README was a plain technical page. It should show researchers what
+the skill does, how to use it, and where it falls short. It is written for `main`,
+so its install command works once this branch is merged.
+
+**Changed**
+- `README.md` rewritten around the skill: screenshots of a real graph (light and
+  dark), quick start, the four questions, an example conversation, pros and cons.
+- New `CONTRIBUTING.md`, linked from a Contributing section in the README.
+- New `docs/images/` with the four screenshots.
+
+**Tests:** `test_skill.py` now also checks every command, local link, image and
+section link in both files.
+
+**Gate:** 221 tests passed, also in a fresh clone set up as `CONTRIBUTING.md` says.
+Installing from the GitHub address was tested on the `agent_skill` branch. The
+README was rendered and checked in light, dark and narrow widths.
+
 ## simplify_search
 
 Goal of this branch:

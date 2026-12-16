@@ -15,6 +15,8 @@
     <input id="search" type="search" placeholder="Search title, author or abstract" aria-label="Search papers">
     <label>Years <input id="from" type="number" aria-label="From year"> to <input id="to" type="number" aria-label="To year"></label>
     <label id="unchecked-label"><input id="unchecked" type="checkbox" checked> Show unchecked</label>
+    <label id="known-label" hidden><input id="hide-known" type="checkbox"> Hide papers I have</label>
+    <label>Sort list by <select id="sort"><option value="seed-links">Links to seeds</option><option value="keyword-match">Keyword match</option><option value="cited-here">Cited in this graph</option><option value="cited-total">Cited overall</option><option value="newest">Newest</option></select></label>
     <label>Layout <select id="layout"><option value="layers">Citation layers</option><option value="force">Connections</option></select></label>
     <button type="button" id="fit">Fit</button>
     <button type="button" id="reset">Reset</button>

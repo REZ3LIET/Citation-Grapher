@@ -7,6 +7,7 @@
   for (const { source, target } of graph.citations) { cites.get(source).push(target); citedBy.get(target).push(source); }
   const years = papers.map((paper) => paper.year).filter(Boolean);
   const firstYear = Math.min(...years), lastYear = Math.max(...years);
+  const seeds = papers.filter((paper) => paper.seed);
   const chosen = new Set();
   let selected = null, visible = [];
 
@@ -20,10 +21,32 @@
     try { const url = new URL(value); return ['http:', 'https:'].includes(url.protocol) ? url.href : null; } catch { return null; }
   };
   const plural = (count, word) => `${count} ${word}${count === 1 ? '' : 's'}`;
-  const who = (paper) => [paper.authors.length > 1 ? `${paper.authors[0]} et al.` : paper.authors[0], paper.year].filter(Boolean).join(', ');
+  // Year and citation counts in bold, so a list can be scanned for them. An unknown count is not a zero.
+  const numbers = (paper) => {
+    const parts = [[paper.year || 'no year', ''], [paper.cited_in_graph, ' cited here'], [paper.cited_total === null ? 'unknown' : paper.cited_total.toLocaleString('en'), ' overall']];
+    if (seeds.length > 1) parts.push([paper.seed_links, ` of ${seeds.length} seeds`]);
+    return parts.flatMap(([value, label], index) => [index ? ' · ' : '', el('strong', { textContent: String(value) }), label]);
+  };
+  // The same orders as ranking.py.
+  const sorts = {
+    'seed-links': (paper) => [-paper.seed_links, -paper.cited_in_graph, -(paper.cited_total || 0)],
+    'keyword-match': (paper) => [paper.title_matches ? 0 : 1, -paper.title_keywords.length, -paper.keywords.length, -paper.seed_links, -paper.cited_in_graph],
+    'cited-here': (paper) => [-paper.cited_in_graph, -(paper.cited_total || 0)],
+    'cited-total': (paper) => [-(paper.cited_total || 0)],
+    newest: (paper) => [-(paper.year || 0), -paper.seed_links, -paper.cited_in_graph],
+  };
+  const sortNote = { 'seed-links': seeds.length > 1 ? 'Linked to most seeds first.' : 'Linked to the seed first, then most cited here.', 'keyword-match': 'Best keyword match in the title first.', 'cited-here': 'Most cited within this graph first.', 'cited-total': 'Most cited overall first.', newest: 'Newest first.' };
+  const sorted = (list) => {
+    const rank = sorts[$('sort').value];
+    return list.map((paper) => [rank(paper), paper]).sort(([a, first], [b, second]) => {
+      for (let index = 0; index < a.length; index += 1) if (a[index] !== b[index]) return a[index] - b[index];
+      return first.title < second.title ? -1 : first.title > second.title ? 1 : 0;
+    }).map(([, paper]) => paper);
+  };
+  const who = (paper) => [paper.authors.length > 1 ? `${paper.authors[0]} et al.` : paper.authors[0]].filter(Boolean).join(', ');
 
   // --- heading and filters
-  const run = graph.run, seeds = papers.filter((paper) => paper.seed);
+  const run = graph.run;
   $('heading').textContent = seeds.length === 1 ? seeds[0].title : `${seeds[0].title} and ${plural(seeds.length - 1, 'more seed')}`;
   $('summary').textContent = `${plural(papers.length, 'paper')}, ${plural(graph.citations.length, 'citation')}. Keywords: ${run.settings.keywords || 'none'}`;
   if (run.state === 'partial') {
@@ -43,6 +66,7 @@
     });
     $('chips').append(chip);
   });
+  $('known-label').hidden = !papers.some((paper) => paper.known);
   if (!papers.some((paper) => paper.status === 'unchecked')) { $('unchecked-label').hidden = true; $('legend-unchecked').hidden = true; }
 
   // --- graph
@@ -118,14 +142,15 @@
 
   // --- side panel: the list doubles as the table view of the graph
   const item = (paper, note) => {
-    const button = el('button', { type: 'button' }, el('b', { textContent: paper.title }), el('small', { textContent: [who(paper), note].filter(Boolean).join(' · ') }));
+    const button = el('button', { type: 'button' }, el('b', { textContent: paper.title }), el('small', { textContent: [who(paper), note].filter(Boolean).join(' · ') }), el('small', {}, ...numbers(paper)));
     button.addEventListener('click', () => select(paper.id));
     return el('li', {}, button);
   };
+  const tag = (paper) => paper.seed ? 'seed' : [paper.known && 'you have this', paper.status === 'unchecked' && 'unchecked'].filter(Boolean).join(' · ');
   const statusText = { seed: 'Seed paper', matched: 'Matches the keywords', unchecked: 'Not checked: no usable abstract', unfiltered: 'No keyword filter' };
   function linked(title, ids) {
     if (!ids.length) return [];
-    const list = ids.map((id) => byId.get(id)).sort((a, b) => b.cited_in_graph - a.cited_in_graph || a.title.localeCompare(b.title));
+    const list = sorted(ids.map((id) => byId.get(id)));
     return [el('h3', { textContent: `${title} (${ids.length})` }), el('ol', {}, ...list.map((paper) => item(paper)))];
   }
   function renderPanel() {
@@ -134,8 +159,8 @@
       const shown = visible.slice(0, 300);
       panel.replaceChildren(
         el('h2', { textContent: plural(visible.length, 'paper') }),
-        el('p', { className: 'muted', textContent: visible.length ? 'Most cited within this graph first. Pick one for details.' : 'No paper fits these filters.' }),
-        el('ol', {}, ...shown.map((paper) => item(paper, paper.seed ? 'seed' : paper.cited_in_graph ? `cited by ${paper.cited_in_graph} here` : paper.status === 'unchecked' ? 'unchecked' : ''))),
+        el('p', { className: 'muted', textContent: visible.length ? `${sortNote[$('sort').value]} Pick one for details.` : 'No paper fits these filters.' }),
+        el('ol', {}, ...shown.map((paper) => item(paper, tag(paper)))),
         ...(visible.length > shown.length ? [el('p', { className: 'muted', textContent: `${visible.length - shown.length} more. Narrow the filters to see them.` })] : []));
       return;
     }
@@ -144,9 +169,11 @@
     back.addEventListener('click', () => select(null));
     panel.replaceChildren(...[
       back, el('h2', { textContent: paper.title, style: 'margin-top:12px' }),
-      el('p', { textContent: paper.authors.join(', ') }),
-      el('p', { className: 'muted', textContent: [paper.year, paper.venue].filter(Boolean).join(' · ') }),
-      el('p', { className: 'muted', textContent: `${statusText[paper.status] || paper.status}. ${paper.cited_total === null ? 'Total citations unknown' : plural(paper.cited_total, 'citation') + ' overall'}, ${paper.cited_in_graph} in this graph.` }),
+      el('p', { textContent: paper.authors.slice(0, 10).join(', ') + (paper.authors.length > 10 ? ` and ${paper.authors.length - 10} more` : '') }),
+      el('p', { className: 'muted', textContent: paper.venue || '' }),
+      el('p', { className: 'muted numbers' }, ...numbers(paper)),
+      el('p', { className: 'muted', textContent: `${statusText[paper.status] || paper.status}.${paper.known && !paper.seed ? ' You have this paper.' : ''}` }),
+      paper.versions.length ? el('p', { className: 'muted', textContent: `Merged with another version: ${paper.versions.map((version) => version.canonical_id).join(', ')}` }) : null,
       paper.keywords.length ? el('div', { className: 'tags' }, ...paper.keywords.map((keyword) => el('span', { textContent: keyword }))) : null,
       url ? el('p', { style: 'margin-top:8px' }, el('a', { href: url, target: '_blank', rel: 'noopener noreferrer', textContent: 'Open the paper' })) : null,
       el('p', { className: 'abstract', textContent: paper.abstract || 'No abstract available.' }),
@@ -160,32 +187,33 @@
     const words = $('search').value.toLowerCase().split(/\s+/).filter(Boolean);
     const from = Number($('from').value) || firstYear, to = Number($('to').value) || lastYear;
     const fits = (paper) => {
-      if (paper.year < from || paper.year > to || (paper.status === 'unchecked' && !$('unchecked').checked)) return false;
+      if (paper.year < from || paper.year > to || (paper.status === 'unchecked' && !$('unchecked').checked) || (paper.known && $('hide-known').checked)) return false;
       if ([...chosen].some((keyword) => !paper.keywords.includes(keyword))) return false;
       const text = `${paper.title} ${paper.authors.join(' ')} ${paper.abstract || ''}`.toLowerCase();
       return words.every((word) => text.includes(word));
     };
-    visible = papers.filter(fits).sort((a, b) => b.cited_in_graph - a.cited_in_graph || (b.cited_total || 0) - (a.cited_total || 0));
+    visible = sorted(papers.filter(fits));
     const ids = new Set(visible.map((paper) => paper.id));
     cy.batch(() => cy.nodes('.paper').forEach((node) => { node.toggleClass('hidden', !ids.has(node.id()) && !byId.get(node.id()).seed); }));
     if (selected && !ids.has(selected) && !byId.get(selected).seed) selected = null;
     highlight(); renderPanel();
   }
   function reset() {
-    $('search').value = ''; $('from').value = firstYear; $('to').value = lastYear; $('unchecked').checked = true;
+    $('search').value = ''; $('from').value = firstYear; $('to').value = lastYear; $('unchecked').checked = true; $('hide-known').checked = false;
     chosen.clear(); document.querySelectorAll('#chips button').forEach((chip) => chip.setAttribute('aria-pressed', 'false'));
     selected = null; applyFilters(); fit();
   }
   $('filters').addEventListener('submit', (event) => event.preventDefault());
-  $('filters').addEventListener('input', (event) => { if (event.target !== $('layout')) applyFilters(); });
+  $('filters').addEventListener('input', (event) => { if (event.target !== $('layout') && event.target !== $('sort')) applyFilters(); });
   $('layout').addEventListener('change', (event) => setLayout(event.target.value));
+  $('sort').addEventListener('change', () => { visible = sorted(visible); if (selected) select(null); else renderPanel(); $('panel').scrollTop = 0; });
   $('fit').addEventListener('click', fit);
   $('reset').addEventListener('click', reset);
   cy.on('tap', (event) => { if (event.target === cy) select(null); });
   cy.on('tap', 'node.paper', (event) => select(event.target.id()));
   cy.on('mouseover', 'node.paper', (event) => {
     const paper = byId.get(event.target.id()), at = event.renderedPosition, tip = $('tip');
-    tip.textContent = `${paper.title} (${who(paper)})`; tip.hidden = false;
+    tip.textContent = `${paper.title} (${[who(paper), paper.year].filter(Boolean).join(', ')})`; tip.hidden = false;
     tip.style.left = `${Math.min(at.x + 12, $('graph').clientWidth - 310)}px`; tip.style.top = `${at.y + 14}px`;
   });
   cy.on('mouseout pan zoom', () => { $('tip').hidden = true; });

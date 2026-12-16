@@ -13,7 +13,7 @@ from pathlib import Path
 from pydantic import SecretStr, ValidationError
 
 from . import __version__, install, query
-from .core import key, runs
+from .core import key, known, runs
 from .core.config import Settings
 from .core.runner import DiscoveryRunner, loads
 from .core.status import EXIT_CODES, describe
@@ -21,6 +21,7 @@ from .core.store import RunBusy, RunStore, StoreError
 from .core.workspace import Workspace
 from .inputs import is_identifier, resolve_inputs
 from .render import render_run
+from .render.report import count, md
 from .schemas import RunCreate
 from .topics import KeywordExpressionError, parse_expression
 
@@ -130,8 +131,10 @@ def execute(args, store: RunStore, settings: Settings) -> int:
         note("Interrupted. Everything up to the last finished lookup is saved.")
     status = describe(store, busy=False)
     if status["state"] in {"completed", "partial"}:
-        render_run(store, status)
+        own_list = render_run(store, status)["your_list"]
         status = describe(store, busy=False)  # now lists the rendered files
+        if own_list:
+            status["your_list"] = own_list
     emit(args, status, status_text(status))
     return EXIT_CODES[status["state"]]
 
@@ -183,6 +186,7 @@ def resolve_text(result: dict) -> str:
     lines += [f"Not found: {entry['input']} ({entry['source']}): {entry['reason']}" for entry in result["unresolved"]]
     if result["files_not_read"]:
         lines.append(f"Files not read: {', '.join(result['files_not_read'])}")
+    lines += [f"Columns not used in {name}: {', '.join(columns)}" for name, columns in result["columns_not_used"].items()]
     return "\n".join(lines)
 
 
@@ -247,8 +251,11 @@ def cmd_run(args) -> int:
             item["msg"].removeprefix("Value error, ") if item["type"] == "value_error"
             else f"{'.'.join(map(str, item['loc']))}: {item['msg']}" for item in exc.errors()
         )) from exc
+    own_list = known.read_known(args.known) if args.known else None
     workspace = Workspace(settings.runs_dir)
     store = workspace.new_run(label, args.name)
+    if own_list is not None:
+        known.save(store.run_dir, own_list)
     with store.exclusive():
         with store.sessions() as session:
             runs.create_run(session, store.run_id, payload, settings)
@@ -312,14 +319,33 @@ def paper_line(paper: dict) -> str:
     author = paper["authors"][0] + (" et al." if len(paper["authors"]) > 1 else "") if paper["authors"] else "unknown"
     mark = " [seed]" if paper["seed"] else " [unchecked]" if paper["status"] == "unchecked" else ""
     return (f"{paper['title']} ({author}, {paper['year']}){mark} "
-            f"cited {paper['cited_in_graph']}x here, {paper['cited_total'] or 0}x overall\n    {paper['id']}")
+            f"cited {paper['cited_in_graph']}x here, "
+            f"{'unknown' if paper['cited_total'] is None else str(paper['cited_total']) + 'x'} overall, "
+            f"linked to {count(paper['seed_links'], 'seed')}\n    {paper['id']}")
+
+
+def rejected_line(paper: dict) -> str:
+    total = "unknown" if paper["cited_total"] is None else f"{paper['cited_total']}x"
+    author = f"{paper['authors'][0]}, " if paper["authors"] else ""
+    return (f"{paper['title'] or 'Title not saved by this older run'} ({author}{paper['year'] or 'year unknown'}) "
+            f"linked to {count(paper['seed_links'], 'seed')}, cited {total} overall\n    {paper['id']}")
 
 
 def cmd_papers(args) -> int:
+    if args.rejected:
+        if args.keyword or args.seed or args.level is not None or args.unchecked is not None or args.sort or args.new:
+            raise UsageError("--rejected works only with --text, --from, --to and --limit")
+        result = query.rejected(open_graph(args), text=args.text, year_from=args.year_from,
+                                year_to=args.year_to, limit=args.limit)
+        emit(args, result, "\n".join([
+            f"{result['total']} papers left out by the keywords, {result['shown']} shown "
+            f"({result['left_out_by_year']} more left out by year)",
+            *[f"- {rejected_line(paper)}" for paper in result["papers"]]]))
+        return 0
     result = query.papers(
         open_graph(args), text=args.text, keywords=args.keyword or (), year_from=args.year_from,
-        year_to=args.year_to, level=args.level, seed=args.seed, unchecked=args.unchecked,
-        sort=args.sort, limit=args.limit,
+        year_to=args.year_to, level=args.level, seed=args.seed, unchecked=args.unchecked, new=args.new,
+        sort=args.sort or query.DEFAULT_SORT, limit=args.limit,
     )
     emit(args, result, "\n".join([f"{result['total']} papers, {result['shown']} shown",
                                   *[f"- {paper_line(paper)}" for paper in result["papers"]]]))
@@ -343,11 +369,65 @@ def cmd_path(args) -> int:
     return 0
 
 
-def cmd_render(args) -> int:
+def grid_text(result: dict) -> str:
+    columns = result["columns"] or [None]
+    cells = {(cell["row"], cell["column"]): cell for cell in result["cells"]}
+
+    def cell_text(cell):
+        rejected = f" (+{cell['rejected_by_title']} rejected)" if cell["rejected_by_title"] else ""
+        return f"{cell['papers'] or 'none found'}{rejected}"
+
+    lines = ["| |" + "".join(f" {md(column or 'Papers')} |" for column in columns), "|---|" + "---|" * len(columns)]
+    lines += [f"| **{md(row)}** |" + "".join(f" {cell_text(cells[row, column])} |" for column in columns) for row in result["rows"]]
+    lines += ["", f"{result['papers']} papers compared; {result['in_no_cell']} are in no cell. A paper can be in several cells.",
+              "\"Rejected\" papers did not match the search filter, but their titles fit the cell."]
+    if result["rejected_without_title"]:
+        lines.append(f"{count(result['rejected_without_title'], 'rejected paper')} could not be compared: "
+                     "this older run did not save titles.")
+    if result["judged_by_title_only"]:
+        lines.append(f"{count(result['judged_by_title_only'], 'paper')} without an abstract judged by title only.")
+    if result["seeds_not_fully_searched"]:
+        lines.append(f"The citing papers of {result['seeds_not_fully_searched']} of {count(result['seeds'], 'seed')} were not "
+                     "fully collected, so \"none found\" does not show that nothing exists (see REPORT.md).")
+    return "\n".join(lines)
+
+
+def cmd_grid(args) -> int:
+    result = query.grid(open_graph(args), args.row, args.column or [], args.limit)
+    emit(args, result, grid_text(result))
+    return 0
+
+
+def open_finished(args) -> tuple[RunStore, dict]:
     store = Workspace(settings_for(args).runs_dir).open(args.run)
     status = describe(store)
     if status["state"] not in {"completed", "partial"}:
         raise UsageError(f"Run {store.run_id} is {status['state']}; there is nothing to render yet")
+    return store, status
+
+
+def cmd_known(args) -> int:
+    if bool(args.lists) == args.clear:
+        raise UsageError("Give one or more lists of your papers, or --clear")
+    store, status = open_finished(args)
+    if args.clear:
+        known.save(store.run_dir, None)
+    else:
+        known.save(store.run_dir, known.read_known(args.lists))
+    account = render_run(store, status)["your_list"]
+    if account is None:
+        emit(args, {"run": store.run_id, "your_list": None}, "Your list was removed from this run.")
+        return 0
+    lines = [f"New to you: {account['new']}. Already yours: {account['already_yours']}, "
+             f"and {count(account['seeds_in_list'], 'seed')}. In your list but not in this graph: {len(account['not_in_graph'])}."]
+    lines += [f"  Not in this graph: {title}" for title in account["not_in_graph"][:20]]
+    lines += [f"  Not compared: {item['entry']} ({item['reason']})" for item in account["unclear"]]
+    emit(args, {"run": store.run_id, "your_list": account}, "\n".join(lines))
+    return 0
+
+
+def cmd_render(args) -> int:
+    store, status = open_finished(args)
     render_run(store, status)
     status = describe(store)
     emit(args, {"run": store.run_id, "files": status["files"]}, f"Graph: {status['files']['graph.html']}")
@@ -459,6 +539,7 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_argument("--pause-at", type=_limit, metavar="N",
                      help="pause and ask at N relevant papers (default 500, 0 = never)")
     sub.add_argument("--max-papers", type=_limit, metavar="N", help="end at N relevant papers (default 1000)")
+    sub.add_argument("--known", nargs="+", metavar="LIST", help="lists of papers you already have, to mark what is new")
     sub.add_argument("--name", help="folder name for the run")
 
     sub = command("status", cmd_status, "show where a run stands", one_run)
@@ -479,7 +560,11 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_argument("--seed", metavar="PAPER", help="only papers reached from this seed")
     sub.add_argument("--unchecked", action=argparse.BooleanOptionalAction, default=None,
                      help="only, or without, papers that had no usable abstract")
-    sub.add_argument("--sort", choices=sorted(query.SORT_KEYS), default="cited-here")
+    sub.add_argument("--sort", choices=sorted(query.SORT_KEYS),
+                     help="default: seed-links, the papers linked to most seeds first")
+    sub.add_argument("--new", action="store_true", help="only papers that are not in your own list (see `known`)")
+    sub.add_argument("--rejected", action="store_true",
+                     help="list papers that the keywords left out, most links to the seeds first")
     sub.add_argument("--limit", type=_limit, default=20, metavar="N", help="default 20, 0 = all")
     sub = command("show", cmd_show, "show one paper, its abstract and its citations", one_run)
     sub.add_argument("paper", help="ID, URL, title or a distinctive part of the title")
@@ -487,6 +572,14 @@ def build_parser() -> argparse.ArgumentParser:
     sub = command("path", cmd_path, "show how two papers are connected by citations", one_run)
     sub.add_argument("start", metavar="PAPER")
     sub.add_argument("end", metavar="PAPER")
+    sub = command("grid", cmd_grid, "count papers per pair of your own categories", one_run)
+    sub.add_argument("--row", action="append", required=True, metavar="NAME=FILTER",
+                     help="a category and its keyword filter; repeat for more rows")
+    sub.add_argument("--column", action="append", metavar="NAME=FILTER", help="the same for columns")
+    sub.add_argument("--limit", type=_limit, default=5, metavar="N", help="papers named per cell in --json, 0 = all")
+    sub = command("known", cmd_known, "mark the papers you already have, from your own lists", one_run)
+    sub.add_argument("lists", nargs="*", metavar="LIST", help=".bib, .csv, .tsv, .json, .txt or .md; replaces an earlier list")
+    sub.add_argument("--clear", action="store_true", help="forget the list")
     command("render", cmd_render, "rebuild graph.html, graph.json and REPORT.md", one_run)
 
     sub = command("key", cmd_key, "show or set where the optional OpenAlex API key is kept")
@@ -517,7 +610,7 @@ def main(argv: list[str] | None = None) -> int:
         pass
     try:
         return args.function(args)
-    except (UsageError, StoreError, query.QueryError, install.InstallError, key.KeyProblem, runs.RunStateError) as exc:
+    except (UsageError, StoreError, query.QueryError, known.KnownListError, install.InstallError, key.KeyProblem, runs.RunStateError) as exc:
         if args.json:
             print(json.dumps({"error": str(exc), **getattr(exc, "details", {})}, ensure_ascii=False, indent=2))
         note(f"Error: {exc}")

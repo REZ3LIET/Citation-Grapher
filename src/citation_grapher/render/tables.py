@@ -1,0 +1,54 @@
+"""Spreadsheet files. The numbers people sort by come first, the long text last."""
+
+from __future__ import annotations
+
+import csv
+import io
+from pathlib import Path
+
+from ..exports.writer import safe_cell, write_atomic
+from ..ranking import ranked
+
+
+def _cell(value):
+    if value is None:
+        return ""  # unknown is not zero
+    if isinstance(value, bool):
+        return "yes" if value else "no"
+    if isinstance(value, list):
+        value = "; ".join(map(str, value))
+    return safe_cell(value)
+
+
+def _write(path: Path, columns: list[str], rows: list[list]) -> None:
+    text = io.StringIO()
+    writer = csv.writer(text, lineterminator="\n")
+    writer.writerows([columns, *[[_cell(value) for value in row] for row in rows]])
+    write_atomic(path, text.getvalue())
+
+
+def write_tables(run_dir: Path, graph: dict) -> None:
+    _write(run_dir / "papers.csv", [
+        "title", "authors", "year", "citations_total", "citations_in_graph", "seed_links", "you_have_it", "is_seed", "level",
+        "status", "keywords", "title_keywords", "title_matches_filter", "venue", "doi", "url", "paper_id",
+        "other_versions", "cites_in_graph", "directions", "reached_from_seeds", "abstract",
+    ], [[
+        paper["title"], paper["authors"], paper["year"], paper["cited_total"], paper["cited_in_graph"],
+        paper["seed_links"], paper["known"], paper["seed"], paper["level"], paper["status"], paper["keywords"],
+        paper["title_keywords"], paper["title_matches"], paper["venue"], paper["doi"], paper["url"], paper["id"],
+        [version["canonical_id"] for version in paper["versions"]], paper["cites_in_graph"], paper["directions"],
+        paper["from_seeds"], paper["abstract"],
+    ] for paper in ranked(graph["papers"])])
+    _write(run_dir / "rejected.csv", [
+        "title", "authors", "year", "citations_total", "seed_links", "links", "reason", "level", "url", "paper_id",
+    ], [[
+        item["title"], item["authors"], item["year"], item["cited_total"], item["seed_links"], item["links"],
+        item["reason"], item["level"], item["url"], item["id"],
+    ] for item in graph["rejected"]])
+    _write(run_dir / "coverage.csv", [
+        "title", "paper_id", "is_seed", "level", "citing_papers_collected", "citing_papers_known", "citing_papers_note",
+        "references_collected", "references_known", "references_note",
+    ], [[
+        item["title"], item["id"], item["seed"], item["level"],
+        *(item[side][key] if item[side] else None for side in ("citing", "references") for key in ("collected", "known", "note")),
+    ] for item in graph["coverage"]])

@@ -6,7 +6,7 @@ import citation_grapher.inputs.resolver as resolver_module
 from citation_grapher.cli import main
 from citation_grapher.core.config import Settings
 from citation_grapher.inputs import is_identifier, resolve_inputs
-from citation_grapher.inputs.lists import read_list
+from citation_grapher.inputs.lists import column_role, read_list
 from citation_grapher.providers import ProviderRateLimited, Work
 
 
@@ -228,3 +228,30 @@ def test_run_accepts_a_seeds_file_and_refuses_unclear_titles(capsys, monkeypatch
     call(capsys, "resolve", "--json", "W2", "--out", "seeds.json")
     code, status = call(capsys, "run", "--json", "--seeds", "seeds.json", *options)
     assert code == 0 and status["run"].endswith("some-famous-cited-paper")
+
+
+@pytest.mark.parametrize("name,role", [
+    ("Paper Title", "paper_title"), ("Article Title", "title"), ("Title", "title"),
+    ("Paper Link", "url"), ("Article URL", "url"), ("publication-url", "url"), ("PDF Link", "url"),
+    ("Paper DOI", "doi"), ("DOI Link", "doi"), ("arXiv Link", "arxiv"), ("arXiv URL", "arxiv"), ("OpenAlex URL", "openalex"),
+    ("Code Link", None), ("Dataset URL", None), ("Project Page URL", None), ("Notes", None), ("", None),
+    ("Publication Title", None), ("Source title", None), ("Source", None),  # the journal in Zotero and Scopus
+])
+def test_column_names_are_recognized_only_when_unmistakable(name, role):
+    assert column_role(name) == role
+
+
+def test_paper_link_is_used_and_other_columns_are_reported(tmp_path):
+    (tmp_path / "list.csv").write_text(
+        "Paper Title,Code Link,Paper Link,Notes\n"
+        "Wrong spelling of the title,https://arxiv.org/abs/9999.99999,https://arxiv.org/abs/2310.10683,good\n")
+    result = resolve_inputs([str(tmp_path / "list.csv")], Settings())
+    assert [(paper["title"], paper["matched_by"]) for paper in result["papers"]] == [("Large Language Model Unlearning", "ID")]
+    assert result["requests_used"] == 1  # no title search
+    assert result["columns_not_used"] == {"list.csv": ["Code Link", "Notes"]}
+
+
+def test_arxiv_link_column_keeps_urls(tmp_path):
+    (tmp_path / "list.csv").write_text("arXiv Link\nhttps://arxiv.org/abs/2310.10683\narxiv.org/abs/2310.10683\n2310.10683\n")
+    assert [item.identifiers for item in read_list(tmp_path / "list.csv")] == [
+        ["https://arxiv.org/abs/2310.10683"], ["https://arxiv.org/abs/2310.10683"], ["arxiv:2310.10683"]]

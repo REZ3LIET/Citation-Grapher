@@ -11,6 +11,19 @@ Items here are not available yet. Finished work is in `CHANGELOG.md`.
 - [ ] Review the default of 300 citing papers per paper. The other cap is 600, and
   three more pages cost little.
 
+## Coverage (next plan)
+
+- Add papers from an OpenAlex keyword search to those found through citations, and
+  mark how each paper was found. The sample filter has 6,406 matches, and a search
+  costs ten times as much as a citation lookup, so it needs its own limit.
+- Show weak links between the categories of a `grid`. Citations that were not
+  collected must not look like weak links.
+- Report when a search levels off, across levels and keyword searches. The report
+  shows only the simple counts now.
+- Find other versions of the seeds before the search starts.
+- Use links to seeds, not only citations, for the order in which papers are added.
+- Let `known` read folders of PDFs.
+
 ## Providers and requests
 
 - Look up list entries that have IDs in batches of 50 instead of one by one.
@@ -30,9 +43,6 @@ Items here are not available yet. Finished work is in `CHANGELOG.md`.
   option.
 - Offer to re-check "unchecked" papers (no abstract) when a later provider
   response supplies an abstract, instead of keeping them unjudged.
-- Improve relevance ranking by combining keyword matches, citation proximity
-  to seeds, and recency; keep each signal visible and configurable.
-- Construct hybrid topic/citation graphs.
 - Evaluate better resolution for arbitrary publication pages.
 - Investigate citation-context enrichment where a suitable provider permits it.
 

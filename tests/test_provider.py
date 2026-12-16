@@ -456,3 +456,18 @@ def test_backward_lookup_failure_isolated_and_retained_as_provisional():
     assert report["provisional"] == 1
     assert report["lookup_failures"] == 1
 
+
+
+def test_all_versions_of_a_paper_are_looked_up_in_one_request():
+    filters = []
+
+    def handler(request):
+        filters.append(request.url.params["filter"])
+        return httpx.Response(200, json={"meta": {"count": 1}, "results": [payload("W9")]})
+
+    client = OpenAlexClient("https://api.test", 5, transport=httpx.MockTransport(handler))
+    work = parse_work(payload())
+    work.raw = {"merged_versions": [{"openalex_id": "W7"}, {"openalex_id": None}]}
+    found, report = client.forward(work, 2020, 2026, 3, 600, lambda: None)
+    assert [item.openalex_id for item in found] == ["W9"] and report["known_total"] == 1
+    assert len(filters) == 1 and filters[0].startswith("cites:W1|W7,")

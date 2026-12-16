@@ -30,7 +30,7 @@ def paper(identifier, *, seed=False, level=1, directions=(), cited=0, **fields):
     return {"id": identifier, "title": f"Paper {identifier}", "authors": ["Ada"], "year": 2024, "venue": None,
             "abstract": "Text", "doi": None, "arxiv_id": None, "openalex_id": None, "url": None, "seed": seed,
             "level": 0 if seed else level, "status": "seed" if seed else "matched", "keywords": [],
-            "directions": list(directions), "from_seeds": [], "cited_total": 1, "cited_in_graph": cited,
+            "directions": list(directions), "from_seeds": [], "versions": [], "seed_links": 1, "title_keywords": [], "title_matches": False, "known": None, "cited_total": 1, "cited_in_graph": cited,
             "cites_in_graph": 0, "layer": 0, "x": 0, "y": 0, **fields}
 
 
@@ -79,7 +79,11 @@ def hostile_graph():
            "settings": {"keywords": "a", "keywords_explained": "any of [a]", "from": 2020, "to": 2026, "level": 1, "direction": "both"}}
     papers = [paper("S", seed=True, title=HOSTILE, authors=[HOSTILE], abstract=HOSTILE),
               paper("U", status="unchecked", cited=1, title=HOSTILE)]
-    return {"run": run, "layers": [], "papers": papers, "citations": [edge("S", "U")]}
+    return {"run": run, "layers": [], "papers": papers, "citations": [edge("S", "U")], "possible_duplicates": [], "your_list": {"new": 1, "already_yours": 0, "not_in_graph": [HOSTILE],
+                                                       "unclear": [{"entry": HOSTILE, "reason": "x"}]},
+            "coverage": [{"id": "S", "title": HOSTILE, "seed": True, "level": 0, "citing": {"collected": 1, "known": 2, "note": "cut off"}, "references": None}],
+            "rejected": [{"id": "R", "title": HOSTILE, "authors": [HOSTILE], "year": 2024, "url": None, "cited_total": None,
+                          "reason": "keywords", "level": 1, "seed_links": 1, "links": 1}]}
 
 
 def test_hostile_paper_text_stays_data_in_the_page():

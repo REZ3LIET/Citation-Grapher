@@ -13,10 +13,10 @@
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/graph-dark.png">
-  <img src="docs/images/graph-light.png" alt="An interactive citation graph of 167 papers around one orange seed paper, with a search box, keyword buttons and a list of the most-cited papers" width="900">
+  <img src="docs/images/graph-light.png" alt="An interactive citation graph of 166 papers around one orange seed paper, with a search box, keyword buttons and a sorted list of papers with their years and citation counts" width="900">
 </picture>
 
-<sub>A real result. One paper in, 332 papers checked, 167 kept, 1,502 citations mapped. The search took a few seconds.</sub>
+<sub>A real result. One paper in, 331 papers checked, 166 in the graph, 1,500 citations mapped. The search took a few seconds.</sub>
 
 </div>
 
@@ -26,8 +26,11 @@ Finding related work usually means opening one reference list after another and 
 
 - **Start from a paper you already know.** Give a title, a link, a reading list or a folder of PDFs.
 - **Look both ways.** See the work a paper builds on and the work that came after it.
-- **You decide what is relevant.** Papers that don't match your keywords are left out, and their IDs are saved so you can check them.
+- **You decide what is relevant.** Papers that don't match your keywords are left out, and you can review them in their own list.
+- **See what is new to you.** Compare the result with your own library.
 - **Ask questions about the result.** The agent answers from the saved graph, not from memory.
+
+**This tool provides researchers the coverage to identify the gaps in literature.** It also shows how well each area was searched, so you can judge whether an empty area is a real gap. Use it alongside keyword search, not instead of it: it finds papers through citations, so work that none of your papers connect to won't appear.
 
 ## Quick start
 
@@ -76,6 +79,9 @@ The agent runs the search, summarizes what it found and what is missing, and giv
 > - What was published in 2026?
 > - Which of these papers discuss privacy?
 > - How is *Offset Unlearning* connected to *Who's Harry Potter?*
+> - Which of these are not in `my-library.bib` yet?
+> - Which papers did my keywords leave out, and should I change them?
+> - Make a grid of privacy and copyright against benchmarks and attacks.
 > - Go one level deeper.
 
 <details>
@@ -91,13 +97,24 @@ Shortened and reworded, with the numbers from the graph pictured above.
 >
 > **You:** `(unlearning, attribution) AND ((llm, large language model) NOT (vlm, mllm))`, 2020 to 2026, level 1, limit 500.
 >
-> **Agent:** I checked 332 papers. The graph has 167: your starting paper and 166 others. The papers cited most within it are:
+> **Agent:** I checked 331 papers. The graph has 166: your starting paper and 165 others. The papers cited most within it are:
 >
 > 1. *Negative Preference Optimization* (2024), cited by 105 papers here
 > 2. *Rethinking machine unlearning for large language models* (2025), 96
 > 3. *Who's Harry Potter? Approximate Unlearning in LLMs* (2023), 91
 >
 > Two things to know: your paper has 653 citing papers, and I collected the 300 with the most citations. Also, 10 papers have no usable abstract, so they are kept but marked as unchecked.
+>
+> **You:** Make a grid of privacy and copyright against benchmarks and attacks.
+>
+> **Agent:** A paper can be in more than one cell:
+>
+> | | Benchmark | Attack |
+> |---|---|---|
+> | **Privacy** | 26 | 16 |
+> | **Copyright** | 22 | 7 |
+>
+> One more paper fits privacy and attack by its title, but your keywords left it out. Not all papers citing yours were collected, so a low number here doesn't prove that little exists.
 >
 > **You:** How is *Offset Unlearning* connected to *Who's Harry Potter?*
 >
@@ -142,23 +159,26 @@ Each search has its own folder inside `citation-grapher-out/`:
 | File | Use it to |
 |---|---|
 | `graph.html` | Explore the graph in any browser, even offline |
-| `REPORT.md` | Read the summary, the most-cited papers and what is missing |
-| `papers.csv`, `citations.csv` | Sort and filter in a spreadsheet |
+| `REPORT.md` | Read the summary, the top papers and what is missing |
+| `papers.csv`, `citations.csv` | Sort and filter in a spreadsheet, with year and citation counts in the first columns |
+| `rejected.csv` | Review the papers that your keywords or years left out |
+| `coverage.csv` | See how many of each paper's known citations were collected |
 | `graph.graphml` | Continue in Gephi or another network tool |
 | `graph.json` | Let the agent answer more questions later |
-| `run_metadata.json` | Check the settings and the IDs of rejected papers |
+| `run_metadata.json` | Check the settings and technical details of the search |
 
 ## Pros and cons
 
 | 👍 Pros | 👎 Cons |
 |---|---|
 | Searches are free and need no API key or extra account | Without a key, everyone on your network shares a small daily allowance |
-| Your keywords decide what stays, and the IDs of rejected papers are saved | Keywords are matched with titles and abstracts, not the full text, so a narrow filter can miss relevant papers |
+| Your keywords decide what stays, and you can review every paper they left out | Keywords are matched with titles and abstracts, not the full text, so a narrow filter can miss relevant papers |
 | Follows citations in both directions, up to 3 steps | Collects at most 300 citing papers for each paper, most cited first, so very new papers can be left out |
 | Asks when a title is unclear instead of guessing | Needs an AI agent and Python, and has been tested only with Claude Code |
-| Reports the gaps it knows about in every graph | No citation database is complete, so a missing link doesn't prove that there is none |
+| Shows how much of each starting paper's citations was collected | No citation database is complete, so a missing link doesn't prove that there is none |
 | PDFs are read on your computer, and the files are not sent to the paper databases | If the tool can't identify a PDF, your agent may read its first page |
-| The graph opens offline, and the data exports to other tools | It shows how papers are connected. You still have to read them |
+| Merges a preprint with its published version | Only when the titles are the same and an author matches. Near matches are listed for you to check |
+| The graph opens offline, and the data exports to other tools | A citation doesn't mean that two papers cover the same thing. You still have to read them |
 
 **A good fit for** starting a related-work section, getting to know a new topic, or finding what followed a paper.
 
@@ -172,7 +192,7 @@ flowchart LR
     B --> C["Follow citations<br/>both ways"]
     C --> D{"Match your<br/>keywords and years?"}
     D -- yes --> E["Keep"]
-    D -- no --> F["Leave out,<br/>save the ID"]
+    D -- no --> F["Leave out,<br/>list for review"]
     E -- next level --> C
     E --> G["Graph, report<br/>and answers"]
 ```
@@ -207,7 +227,7 @@ citation-grapher key --from ~/.secrets/openalex.env
 </details>
 
 <details>
-<summary><b>Use it with another agent, update it, or remove it</b></summary>
+<summary><b>Use it with another agent, update it, open older results, or remove it</b></summary>
 
 <br>
 
@@ -220,6 +240,14 @@ citation-grapher install --project
 ```
 
 `--project` installs the skill for the current project only. To update, run `uv tool upgrade citation-grapher` and then `citation-grapher install` again. `citation-grapher uninstall` removes the skill.
+
+**Results from before December 16, 2026** need one extra step before you can ask questions about them:
+
+```bash
+citation-grapher render --run NAME
+```
+
+If the search had several starting papers or more than one level, run it again instead. An older version could save some of those citations in the wrong direction, and rebuilding can't correct them.
 
 </details>
 
@@ -234,6 +262,10 @@ Every step is a normal command:
 citation-grapher resolve "Large Language Model Unlearning" --out seeds.json
 citation-grapher run --seeds seeds.json --keywords "unlearning AND (llm, language model)" --from 2020 --level 1
 citation-grapher papers --sort cited-here --limit 10
+citation-grapher papers --rejected
+citation-grapher known my-library.bib
+citation-grapher papers --new
+citation-grapher grid --row "Privacy=privacy, private" --row "Copyright=copyright*" --column "Benchmark=benchmark*" --column "Attack=attack*, adversarial"
 ```
 
 Run `citation-grapher --help` for the rest.

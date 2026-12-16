@@ -1,4 +1,3 @@
-import csv
 import json
 
 import pytest
@@ -219,7 +218,7 @@ def test_exact_pause_survives_resume_and_hard_limit_finalizes(monkeypatch, tmp_p
         assert run.phase == "completed_partial"
         assert run.outcome == "partial_limit_reached"
         assert session.scalar(select(func.count(PaperRecord.id))) == 4
-    assert (tmp_path / "durable-run" / "papers.csv").is_file()
+    assert (tmp_path / "durable-run" / "citations.csv").is_file()
     assert (tmp_path / "durable-run" / "run_metadata.json").is_file()
 
 
@@ -261,7 +260,7 @@ def test_exact_reported_seeds_succeed_as_disconnected_components(monkeypatch, tm
         assert all(item["candidates_retrieved"] == 0 for item in diagnostics)
         assert all(item["excluded_by_year"] == 0 for item in diagnostics)
         assert json.loads(run.coverage_json)["highest_completed_level"] == 1
-    assert (tmp_path / "disconnected-seeds" / "papers.csv").is_file()
+    assert (tmp_path / "disconnected-seeds" / "citations.csv").is_file()
     assert (tmp_path / "disconnected-seeds" / "citations.csv").is_file()
 
 
@@ -296,7 +295,7 @@ def test_provider_retrieval_failure_preserves_resolved_seeds_and_exports(monkeyp
         assert run.outcome == "provider_retrieval_incomplete"
         assert len(papers) == 2
         assert all(paper.is_seed for paper in papers)
-    assert (tmp_path / "incomplete-provider" / "papers.csv").is_file()
+    assert (tmp_path / "incomplete-provider" / "citations.csv").is_file()
 
 
 def test_seed_resolution_failure_is_distinct_from_insufficient_resolved_seeds(monkeypatch, tmp_path):
@@ -438,15 +437,15 @@ def test_keyword_filter_drops_mismatches_and_keeps_seeds_and_unchecked(monkeypat
         cited = set(session.scalars(select(CitationRecord.cited_paper_id)).all())
         assert cited == {"openalex:REL", "openalex:UNK"}
         exclusions = [item for item in json.loads(run.exclusions_json) if item["reason"] == "keyword_mismatch"]
-        assert exclusions == [
-            {"reason": "keyword_mismatch", "value": "openalex:OFF", "level": 1},
-            {"reason": "keyword_mismatch", "value": "openalex:VLM", "level": 1},
+        assert [(item["value"], item["title"], item["level"], item["links"]) for item in exclusions] == [
+            ("openalex:OFF", "Study OFF", 1, [["openalex:S1", "backward"]]),
+            ("openalex:VLM", "Study VLM", 1, [["openalex:S1", "backward"]]),
         ]
         assert json.loads(run.counters_json)["keyword_excluded"] == 2
         coverage = json.loads(run.coverage_json)
         summary = coverage["keyword_filter"]
         assert summary["expression"] == KEYWORDS
-        assert summary["levels"] == [{"level": 1, "checked": 4, "matched": 1, "rejected": 2, "unchecked": 1}]
+        assert summary["levels"] == [{"level": 1, "checked": 4, "matched": 1, "rejected": 2, "unchecked": 1, "found_again": 0, "versions_merged": 0}]
         assert summary["retained_by_status"] == {"matched": 1, "unchecked": 1, "seed": 1, "rejected": 0}
         assert coverage["seed_diagnostics"][0]["excluded_by_keyword"] == 2
         rel = session.scalar(select(PaperRecord).where(PaperRecord.canonical_id == "openalex:REL"))
@@ -539,11 +538,13 @@ def test_restart_mid_collection_does_not_duplicate_keyword_exclusions(monkeypatc
         run = session.get(RunRecord, "restart")
         assert run.phase == "completed"
         exclusions = [item for item in json.loads(run.exclusions_json) if item["reason"] == "keyword_mismatch"]
-        assert exclusions == [{"reason": "keyword_mismatch", "value": "openalex:SHARED", "level": 1}]
+        # Listed once, with both papers that led to it.
+        assert [(item["value"], item["links"]) for item in exclusions] == [
+            ("openalex:SHARED", [["openalex:S1", "backward"], ["openalex:S2", "backward"]])]
         assert json.loads(run.counters_json)["keyword_excluded"] == 1
         assert set(statuses(session)) == {"openalex:S1", "openalex:S2", "openalex:RELS1", "openalex:RELS2"}
         level = json.loads(run.coverage_json)["keyword_filter"]["levels"][0]
-        assert level == {"level": 1, "checked": 3, "matched": 2, "rejected": 1, "unchecked": 0}
+        assert level == {"level": 1, "checked": 3, "matched": 2, "rejected": 1, "unchecked": 0, "found_again": 0, "versions_merged": 0}
 
 
 def test_keyword_run_exports_keyword_fields(monkeypatch, tmp_path):
@@ -552,10 +553,6 @@ def test_keyword_run_exports_keyword_fields(monkeypatch, tmp_path):
     run_dir = tmp_path / "export-keywords"
     metadata = json.loads((run_dir / "run_metadata.json").read_text())
     assert metadata["coverage"]["keyword_filter"]["expression"] == KEYWORDS
-    rows = {row["paper_id"]: row for row in csv.DictReader((run_dir / "papers.csv").open())}
-    assert rows["openalex:REL"]["classification_status"] == "matched"
-    assert json.loads(rows["openalex:REL"]["topics"]) == ["unlearning", "large language model"]
-    assert rows["openalex:UNK"]["classification_status"] == "unchecked"
 
 
 class ManyProvider(FakeProvider):

@@ -30,7 +30,7 @@ def call(capsys, *argv):
 def test_run_reports_counts_files_and_a_clean_exit(capsys, tmp_path):
     code, status, err = call(capsys, *BASE)
     assert (code, status["state"], status["papers_kept"], status["citations"]) == (0, "completed", 5, 4)
-    assert status["keyword_counts"] == [{"level": 1, "checked": 5, "matched": 3, "rejected": 1, "unchecked": 1}]
+    assert status["keyword_counts"] == [{"level": 1, "checked": 5, "matched": 3, "rejected": 1, "unchecked": 1, "found_again": 0, "versions_merged": 0}]
     assert Path(status["folder"]).parent == tmp_path / "citation-grapher-out"
     assert Path(status["files"]["papers.csv"]).is_file()
     assert "next" not in status

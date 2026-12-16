@@ -48,7 +48,7 @@ ambiguous or unresolved. Repeated papers are merged.
   Versions of one paper, with the same title and a shared author, count as one,
   and the most-cited version is used. Anything else is returned as candidates. The
   tool never picks one.
-- **Lists:** IDs are tried first, then the title.
+- **Lists:** IDs are tried first, then the title. Columns that were not used are named.
 - **PDFs:** read locally. An ID is looked for in the file name, the metadata and
   the first two pages, and accepted only if that paper's title is also on those
   pages. Otherwise a title from the metadata is used if it appears on the page. A
@@ -63,6 +63,8 @@ ambiguous or unresolved. Repeated papers are merged.
 | `resolve`, `validate` | Find papers; check and explain a keyword filter |
 | `run`, `status`, `stop`, `resume`, `continue`, `expand` | Start and control a run |
 | `papers`, `show`, `path` | Ask questions about a finished run |
+| `known` | Mark the papers that the user already has |
+| `grid` | Count papers per pair of the user's own categories |
 | `render` | Rebuild the page, the report and `graph.json` |
 | `key` | Show or set where the optional OpenAlex key is kept |
 | `install`, `uninstall` | Add or remove the skill |
@@ -128,6 +130,17 @@ acl:2025.coling-main.524
 semantic_scholar:<paper-id>
 ```
 
+### Versions of one paper
+
+Databases often list a preprint and its published version separately. Papers with the
+same title and a shared author are merged while papers are collected, before they count
+toward a limit. The first version keeps its ID and the others are saved with it. All
+versions are looked up together, and the highest citation total is shown. Generic
+titles such as "Editorial" are never merged. Pairs with nearly the same title and a
+shared author are listed in the report for the user to judge.
+
+### Citation direction
+
 A citation edge always points from the citing paper to the cited paper:
 
 ```text
@@ -171,7 +184,10 @@ For each paper found:
 2. it is dropped if its title and abstract do not match the keywords;
 3. otherwise it is merged with earlier finds and waits to be added.
 
-Dropped papers are listed with the reason in `run_metadata.json`.
+A paper that is already in the graph is not checked or counted again
+(`found_again`), but its citations are saved. Therefore, papers kept = seeds +
+matched + unchecked, unless the maximum or `stop` left some out (`papers_not_added`).
+Dropped papers are listed in `rejected.csv`.
 
 - **Direction:** `both` (default), `forward` (papers that cite) or `backward`
   (papers that are cited). With `both`, citing papers are looked up first.
@@ -200,7 +216,7 @@ and unchecked papers. Rejected papers never count. Both values are saved with th
 run.
 
 A run pauses when it holds exactly the pause number of papers and another one is
-waiting. It then reports how many are waiting. `continue` goes on to the maximum,
+waiting. It then reports how many new papers are waiting. `continue` goes on to the maximum,
 `continue --pause-at N` goes on to the next pause, and `stop` ends the run and
 keeps the results.
 
@@ -258,7 +274,7 @@ Each paper found during discovery is checked before it is admitted:
 | Result | When | What happens |
 | --- | --- | --- |
 | matched | The abstract is long enough and the filter is satisfied | Kept, expanded, and counted |
-| rejected | The abstract is long enough and the filter is not satisfied | Not stored, linked, or expanded; recorded as a `keyword_mismatch` exclusion |
+| rejected | The abstract is long enough and the filter is not satisfied | Not in the graph and not expanded; listed in `rejected.csv` and by `papers --rejected` |
 | unchecked | No abstract, or one shorter than 20 words | Kept and counted; labelled, so it can be hidden on the graph page |
 
 Seeds are always kept, whether or not they match. After discovery, every
@@ -268,11 +284,19 @@ not checked.
 
 ## 7. Coverage
 
-A result is never presented as complete when it is not:
+The researcher identifies the gaps in the literature. The tool shows the coverage
+behind them, and never calls something a gap. An empty area may only be one that was
+not searched, so a result is never presented as complete when it is not:
 
 - A failed lookup, a reached limit or a citation list cut short makes the run
   `partial`. `status` and `REPORT.md` explain each reason in plain words, with the
-  largest gap (for example "300 of 653 collected").
+  least complete lookup (for example "300 of 653 collected").
+- `REPORT.md` shows, for each seed, how many of its known citing papers and references
+  were collected, least covered first. `coverage.csv` covers all followed papers.
+- Rejected papers are listed, the ones with the most links to seeds first, because
+  they show which words the filter lacks.
+- For each level, the report shows how many papers were new and how many were reached
+  from several seeds. High overlap is a hint that the search is levelling off.
 - Papers without a usable abstract are kept as `unchecked` and counted separately.
 - Seeds that could not be used are listed with the reason.
 - `literature_coverage_complete` is always false, because no database is complete.
@@ -291,7 +315,9 @@ seed. `latest` names the run that commands use by default.
 - Seeds are orange diamonds, matches are blue circles, unchecked papers are hollow.
   Larger means cited more often within the graph.
 - Filters: text, years, keywords (a paper must have all the chosen ones) and
-  unchecked papers. Seeds stay visible for orientation.
+  unchecked papers. Seeds stay visible for orientation. With a list of known papers, a
+  switch hides those.
+- The list can be sorted, and shows each paper's year and both citation counts.
 - Choosing a paper shows its abstract, keywords, citations and the path to the
   nearest seed. The list beside the graph holds the same papers.
 
@@ -302,6 +328,18 @@ and https links can be opened.
 
 `papers`, `show` and `path` read `graph.json` and nothing else. Papers can be named
 by ID, URL, title or part of a title. If several fit, the candidates are returned.
+Papers can be sorted by separate signals; there is no combined score:
+
+- `seed-links` (default): directly linked to the most seeds, then most cited here;
+- `keyword-match`: the title alone passes the filter, then keywords in the title;
+- citations in the graph or overall, year, or title.
+
+`known` compares the graph with the user's own lists by ID, then by exact title. The
+list is saved with the run, so it still applies after `expand`. `grid` counts papers
+per pair of categories, each written as a keyword filter. Next to each count it gives
+the rejected papers whose title fits, because a cell may be empty only because of the
+run's filter.
+
 `path` gives the shortest chain of citations, in either direction, and says who
 cites whom.
 
@@ -312,33 +350,19 @@ the same papers and citations for agents.
 
 #### `papers.csv`
 
-Columns:
+One row per paper, the papers linked to the most seeds first. The main columns come
+first: `title`, `authors`, `year`, `citations_total` (database count),
+`citations_in_graph` and `seed_links`. Then `you_have_it`, `is_seed`, `level`,
+`status` (`seed`, `matched` or `unchecked`), the keywords, links and IDs, and the
+abstract last. An unknown citation count is empty, not 0. Text that a spreadsheet
+would run as a formula is escaped.
 
-```text
-paper_id
-title
-authors
-year
-venue
-abstract
-doi
-url
-is_seed
-discovery_depth
-topics
-relevance_scores
-provider_citation_count
-internal_in_count
-internal_out_count
-classification_status
-provenance
-```
+#### `rejected.csv` and `coverage.csv`
 
-Authors and topics are JSON arrays. Relevance scores and provenance are JSON
-objects stored in quoted CSV cells. For keyword-filtered runs, `topics` lists the
-matched keywords, `relevance_scores` maps every keyword to `1` (mentioned) or `0`,
-and `classification_status` is `seed`, `matched`, or `unchecked`. Text that a
-spreadsheet would run as a formula is escaped.
+`rejected.csv` lists the papers left out by the keywords or the years, with the
+reason, year, citations and links to seeds. `coverage.csv` has a row for every paper
+whose citations were followed: collected and known citing papers and references, and
+failed lookups.
 
 #### `citations.csv`
 
@@ -375,6 +399,9 @@ keywords and results stay on the computer.
 
 ## 10. Known limitations
 
+- Papers are found through citations only. Work that no seed connects to is not found,
+  so keyword search is still needed.
+- Versions of a paper with different titles are not merged.
 - Keywords are compared with titles and abstracts, not the full text.
 - Web pages other than the supported ones cannot be resolved by URL.
 - OpenAlex and Semantic Scholar citing papers are not combined.

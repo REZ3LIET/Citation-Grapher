@@ -236,6 +236,138 @@ section link in both files.
 Installing from the GitHub address was tested on the `agent_skill` branch. The
 README was rendered and checked in light, dark and narrow widths.
 
+### Step 10 — Column names in lists (2026-12-16)
+
+**Why:** a "Paper Link" column was ignored without a word, so each paper was found
+by a title search, which costs about ten times more and is less certain.
+
+**Changed**
+- ID, link and title columns are recognized when the other words in their name are
+  harmless: `Paper Link`, `Article URL`, `arXiv Link`, `DOI Link`. `Code Link` is not
+  used, and neither are `Publication Title` and `Source title`, which are the journal
+  in Zotero and Scopus exports.
+- `resolve` reports `columns_not_used`. Links without `https://` work in lists.
+
+**Tests:** 22 new in `test_inputs.py`. **Gate:** 243 passed.
+
+### Step 11 — Counts that add up, and a fix for reversed citations (2026-12-16)
+
+**Why:** papers found again were counted as new matches, so the counts did not add up.
+
+**Changed**
+- Papers already in the graph are not checked or counted again. `found_again` counts
+  them per level. Their citations are still saved, even when the maximum is reached.
+- A seed that does not match the filter is no longer listed as rejected.
+- `papers_waiting` counts only new papers. New `papers_not_added` covers papers that
+  were found but left out by the maximum or by `stop`.
+- `REPORT.md` shows what each level added.
+
+**Fixed: citations in the wrong direction.** A paper found from several papers, as
+citing one and cited by another, got a citation in both directions for each of them.
+This affected runs with several seeds or more than one level. Each link now keeps its
+own direction. The report of an older run warns when it may contain such citations;
+the search has to be run again.
+
+**Tests:** new `test_coverage.py`; the wrong direction is covered there and in
+`test_scheduler.py`.
+
+### Step 12 — Duplicates merged (2026-12-16)
+
+**Why:** a preprint and its published version were two papers, which split their
+citations and inflated the counts.
+
+**Changed**
+- New `discovery/versions.py`: the same title and a shared author make the same
+  paper. Name order does not matter. Generic titles such as "Editorial" never merge,
+  and different papers with the same title stay apart. `resolve` uses the same rule.
+- Versions are merged during collection, before they count toward a limit, also with
+  seeds and across levels. The first version keeps its ID; the others are saved with
+  it, with their reference lists. The citation total is the highest one.
+- All versions are looked up in one request. Tested live: 35 citing papers instead
+  of 26.
+- Pairs with nearly the same title and a shared author are listed in the report.
+- `graph.json` has format 2. `citation-grapher render` rebuilds older ones.
+
+**Tests:** 13 new, including an interruption after each lookup with the same result.
+
+### Step 13 — How well the area was searched (2026-12-16)
+
+**Why:** an empty area in a graph may be one that nobody looked at. The researcher
+decides what is a gap; the tool shows how far an absence can be trusted.
+
+**Changed**
+- `REPORT.md` shows, for each starting paper, how many citing papers and references
+  were collected out of those known, with failed lookups. `coverage.csv` has every
+  paper that was followed.
+- Rejected papers keep their title, authors, year, citations and links, and are
+  listed once per run. New `rejected.csv`, `papers --rejected` and a report section,
+  with the most links to the starting papers first.
+
+**Tests:** 5 new. 6,000 rejected papers take 1.7 seconds in total.
+
+### Step 14 — Rankings, and year and citations in every list (2026-12-16)
+
+**Changed**
+- New signals per paper: `seed_links`, `title_keywords` and `title_matches`. There is
+  no combined score. New orders `seed-links` (default) and `keyword-match`, defined
+  once in `ranking.py`.
+- `papers.csv` starts with title, authors, year, `citations_total`,
+  `citations_in_graph` and `seed_links`, in the default order, and ends with the
+  abstract. It is written by the new `render/tables.py`. **Renamed or removed
+  columns:** `provider_citation_count` is `citations_total`, `internal_in_count` is
+  `citations_in_graph`, `internal_out_count` is `cites_in_graph`, `topics` is
+  `keywords`; `relevance_scores` and `provenance` are gone.
+- `graph.html` has a sort menu, and shows year and both citation counts in bold. The
+  report uses tables with the same numbers. An unknown count is not shown as 0.
+
+**Tests:** 3 new, and screenshots in light, dark and narrow widths.
+**Gate:** 271 passed.
+
+### Step 15 — Mark the papers you already have (2026-12-16)
+
+**Changed**
+- New `citation-grapher known LIST` and `run --known LIST` compare a graph with the
+  user's own lists, by ID of any version and then by exact title. No requests.
+- New `papers --new`, a "Hide papers I have" switch in `graph.html`, the column
+  `you_have_it`, and a report section with entries that were not found or not clear.
+- The list is saved in the run folder, so it still applies after `expand`.
+
+### Step 16 — Category grid (2026-12-16)
+
+**Changed**
+- New `citation-grapher grid --row NAME=FILTER --column NAME=FILTER` counts papers per
+  pair of categories. It also shows rejected papers whose titles fit, papers in no
+  cell, and whether the seeds were fully searched. Empty cells say "none found".
+
+**Fixed, found in live runs**
+- A run failed when a paper cited two versions of the same paper.
+- `graph.html` did not load because of an error in its script.
+
+**Tests:** 16 new in steps 15 and 16. **Gate:** 287 passed.
+
+**Live runs:** the sample search kept 166 papers (331 checked). A search with two
+seeds from a CSV kept 281 papers and merged 5 versions; all 3,438 citations agree with
+the reference list of the citing paper.
+
+### Step 17 — Skill and documentation (2026-12-16)
+
+**Changed**
+- `SKILL.md`: the agent never states that something is a gap. It reports how well each
+  seed was searched, looks through rejected papers for missing keywords, and offers
+  `known` and `grid`. It still asks four questions.
+- `README.md`: what the tool does for finding gaps, the new features and limits, new
+  numbers and pictures. `graph.html` shortens very long author lists.
+- `README.md` also says what to do with older results: rebuild them with `render`, or
+  run the search again if its citations may be in the wrong direction.
+- The page, `status` and the report say "Least complete: 300 of 653 collected" instead
+  of "Largest gap", so that missing data is not confused with a gap in the literature.
+- `DOCUMENTATION.md`, `CLAUDE.md` and `TODO.md` follow the changes in steps 10 to 16.
+
+**Tests:** every command in the skill and the README is checked with the real parser.
+**Gate:** 296 passed, and 295 in a clean Python 3.10 install before the last README
+edit. The README was checked in light, dark and narrow widths. An older run was
+rebuilt from a copy.
+
 ## simplify_search
 
 Goal of this branch:

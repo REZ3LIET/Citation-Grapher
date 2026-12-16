@@ -4,14 +4,74 @@ from __future__ import annotations
 
 from sqlalchemy import select
 
+from ..core import known
 from ..core.runner import loads
 from ..core.store import RunStore
+from ..discovery.versions import author_keys, possible_duplicates
 from ..models import CitationRecord, PaperRecord
+from ..providers.openalex import normalized_text
+from ..topics import parse_expression
 from .layout import assign_layers, place
 
 
 KIND = "citation-grapher-graph"
-FORMAT = 1
+FORMAT = 2
+
+
+REJECTED_FOR = {"keyword_mismatch": "keywords", "outside_year_range": "years", "missing_year": "no year"}
+
+
+def _rejected(exclusions: list[dict], papers: list[dict]) -> list[dict]:
+    """Papers that were left out, the ones with most links to the seeds first."""
+    seeds = {paper["id"] for paper in papers if paper["seed"]}
+    kept = {}
+    for paper in papers:
+        kept.setdefault(normalized_text(paper["title"]), set()).update(author_keys(paper["authors"]))
+    result = []
+    for item in exclusions:
+        if item["reason"] not in REJECTED_FOR:
+            continue  # a seed that could not be used; the status reports those
+        if author_keys(item.get("authors", [])) & kept.get(normalized_text(item.get("title") or ""), set()):
+            continue  # another version of this paper is in the graph
+        parents = {parent for parent, _direction in item.get("links", [])}
+        result.append({
+            "id": item["value"], "title": item.get("title"), "authors": item.get("authors", []), "year": item.get("year"),
+            "url": item.get("url"), "cited_total": item.get("citation_count"), "reason": REJECTED_FOR[item["reason"]],
+            "level": item.get("level"), "seed_links": len(parents & seeds), "links": len(parents),
+        })
+    result.sort(key=lambda item: (item["reason"] != "keywords", -item["seed_links"], -item["links"],
+                                  -(item["cited_total"] or 0), item["title"] or "", item["id"]))
+    return result
+
+
+def _coverage(attempts: list[dict], papers: list[dict]) -> list[dict]:
+    """For every paper that was followed: how much of its citations was collected."""
+    by_id = {paper["id"]: paper for paper in papers}
+    rows = {}
+    for attempt in attempts:
+        paper = by_id.get(attempt["parent"])
+        if paper is None:
+            continue
+        row = rows.setdefault(paper["id"], {"id": paper["id"], "title": paper["title"], "seed": paper["seed"],
+                                            "level": paper["level"], "citing": None, "references": None})
+        known, collected = attempt.get("known_total"), attempt.get("retrieved") or 0
+        fallback = attempt.get("fallback_from")
+        note = ("lookup failed" if attempt.get("failed") else "no data in the databases" if attempt.get("unsupported")
+                else "backup source" if fallback else "cut off" if attempt.get("capped")
+                else "some entries not identified" if known and collected < known else None)
+        row["citing" if attempt["direction"] == "forward" else "references"] = {
+            "collected": collected, "known": known, "note": note}
+
+    def share(side):
+        if side is None:
+            return 1.0
+        if side["note"] in ("lookup failed", "no data in the databases"):
+            return -1.0
+        if side["known"] is None:
+            return 0.0 if side["note"] else 1.0
+        return side["collected"] / side["known"] if side["known"] else 1.0
+    return sorted(rows.values(), key=lambda row: (
+        not row["seed"], min(share(row["citing"]), share(row["references"])), row["title"]))
 
 
 def build_graph(store: RunStore, status: dict) -> dict:
@@ -23,31 +83,56 @@ def build_graph(store: RunStore, status: dict) -> dict:
             select(CitationRecord).where(CitationRecord.run_id == store.run_id).order_by(
                 CitationRecord.citing_paper_id, CitationRecord.cited_paper_id)
         ).all()
-    papers = []
+        run = store.run(session)
+        exclusions, coverage = loads(run.exclusions_json, []), loads(run.coverage_json, {})
+    expression = parse_expression(status["settings"]["keywords"]) if status["settings"]["keywords"] else None
+    seeds = {record.canonical_id for record in records if record.is_seed}
+    seed_links = {record.canonical_id: set() for record in records}
+    for edge in edges:
+        for paper, other in ((edge.citing_paper_id, edge.cited_paper_id), (edge.cited_paper_id, edge.citing_paper_id)):
+            if other in seeds:
+                seed_links[paper].add(other)
+    papers, unpaired = [], 0
     for record in records:
         provenance = loads(record.provenance_json, {})
+        unpaired += ("links" not in provenance and len(provenance.get("parents", [])) > 1
+                     and len(provenance.get("directions", [])) > 1)
+        title = expression.match(record.title, None, 0) if expression else None
         papers.append({
             "id": record.canonical_id, "title": record.title, "authors": loads(record.authors_json, []),
             "year": record.year, "venue": record.venue, "abstract": record.abstract,
             "doi": record.doi, "arxiv_id": record.arxiv_id, "openalex_id": record.openalex_id, "url": record.url,
+            "versions": [{key: version.get(key) for key in ("canonical_id", "openalex_id", "doi", "arxiv_id", "url")}
+                         for version in loads(record.raw_json, {}).get("merged_versions", [])],
             "seed": record.is_seed, "level": record.depth,
             "status": record.classification_status,  # seed, matched, unchecked or unfiltered
             "keywords": loads(record.topics_json, []),
+            "title_keywords": title.matched_terms if title else [],
+            "title_matches": title is not None and title.status == "matched",
+            "seed_links": len(seed_links[record.canonical_id]),  # seeds it cites or is cited by
             "directions": provenance.get("directions", []),
             "from_seeds": [item for item in provenance.get("frontiers", []) if item != record.canonical_id],
             "cited_total": record.provider_citation_count,
             "cited_in_graph": record.internal_in_count, "cites_in_graph": record.internal_out_count,
         })
     citations = [{"source": edge.citing_paper_id, "target": edge.cited_paper_id} for edge in edges]
+    own_list = known.mark(papers, known.load(store.run_dir))
     layers = assign_layers(papers, citations)
     positions, headings = place(papers, layers)
     for paper in papers:
         paper["layer"] = layers[paper["id"]]
         paper["x"], paper["y"] = positions[paper["id"]]
     skip = {"files", "folder", "next", "progress"}
+    if unpaired:
+        status = {**status, "incomplete_because": [*status["incomplete_because"], {
+            "reason": "older_version_directions", "count": unpaired,
+            "meaning": "This run was made by an older version that could reverse some citations. Run the search again."}]}
     return {
         "kind": KIND, "format": FORMAT,
         "note": "Each citation points from the citing paper (source) to the cited paper (target).",
         "run": {key: value for key, value in status.items() if key not in skip},
         "layers": headings, "papers": papers, "citations": citations,
+        "rejected": _rejected(exclusions, papers), "coverage": _coverage(coverage.get("retrieval_attempts", []), papers),
+        "your_list": own_list,
+        "possible_duplicates": possible_duplicates(papers),
     }

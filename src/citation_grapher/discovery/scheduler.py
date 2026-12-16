@@ -12,6 +12,9 @@ class Candidate:
     directions: set[str] = field(default_factory=set)
     frontiers: set[str] = field(default_factory=set)
     providers: set[str] = field(default_factory=lambda: {"openalex"})
+    # (parent, direction) for each lookup that found this paper. The direction belongs to its parent:
+    # a paper that cites one parent and is cited by another has two links, not four.
+    links: set[tuple[str, str]] = field(default_factory=set)
 
     @property
     def sort_key(self) -> tuple:
@@ -25,13 +28,14 @@ class Candidate:
         self.directions.update(other.directions)
         self.frontiers.update(other.frontiers)
         self.providers.update(other.providers)
+        self.links.update(other.links)
 
     def to_checkpoint(self) -> dict:
         evidence = {
             key: self.work.raw[key]
             for key in (
                 "bibliography_evidence", "seed_source", "provider", "anthology_id",
-                "resolution_status",
+                "resolution_status", "merged_versions",
             )
             if key in self.work.raw
         }
@@ -57,11 +61,19 @@ class Candidate:
             "directions": sorted(self.directions),
             "frontiers": sorted(self.frontiers),
             "providers": sorted(self.providers),
+            "links": sorted(self.links),
         }
 
     @classmethod
     def from_checkpoint(cls, value: dict) -> "Candidate":
+        if "links" in value:
+            links = {tuple(link) for link in value["links"]}
+        elif len(value["parents"]) == 1 or len(value["directions"]) == 1:
+            links = {(parent, direction) for parent in value["parents"] for direction in value["directions"]}
+        else:
+            links = set()  # an older run did not save which is which; a missing link beats an invented one
         return cls(
+            links=links,
             work=Work(**value["work"]),
             parents=set(value["parents"]),
             directions=set(value["directions"]),

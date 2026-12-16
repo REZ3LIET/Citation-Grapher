@@ -10,6 +10,7 @@ from pathlib import Path
 import httpx
 
 from ..core.config import Settings
+from ..discovery.versions import same_paper
 from ..providers import OpenAlexClient, ProviderBudgetExceeded, ProviderRateLimited, Work
 from ..providers.arxiv import resolve_arxiv, search_arxiv_titles
 from ..providers.openalex import ACL_RE, ARXIV_RE, DOI_RE, OPENALEX_RE, normalized_text
@@ -52,6 +53,7 @@ class InputResolver:
         self.settings = settings
         self.on_progress = on_progress or (lambda _message: None)
         self.requests = 0
+        self.columns_not_used: dict[str, list[str]] = {}
         self._last_arxiv = 0.0
         self.client = OpenAlexClient(
             settings.openalex_base_url, settings.request_timeout_seconds,
@@ -138,9 +140,7 @@ class InputResolver:
         """Keep the most-cited version when the title and an author are the same (preprint, proceedings)."""
         kept: list[Work] = []
         for work in sorted(works, key=lambda item: -(item.citation_count or 0)):
-            authors = {normalized_text(author) for author in work.authors}
-            if not any(normalized_text(other.title) == normalized_text(work.title)
-                       and authors & {normalized_text(author) for author in other.authors} for other in kept):
+            if not any(same_paper(other, work) for other in kept):
                 kept.append(work)
         # Most-cited first only decides between versions; show candidates in the database's order.
         return sorted(kept, key=works.index)
@@ -226,6 +226,8 @@ class InputResolver:
             return [self._guarded(lambda: self.pdf(path, path.name), path.name)], []
         if exists and path.suffix.lower() in LIST_SUFFIXES:
             items = read_list(path)
+            if items[0].columns_not_used:
+                self.columns_not_used[path.name] = items[0].columns_not_used
             entries = []
             for number, item in enumerate(items, 1):
                 if number == 1 or number % 10 == 0:
@@ -271,6 +273,7 @@ def resolve_inputs(values: list[str], settings: Settings, on_progress=None) -> d
         "ambiguous": [entry for entry in entries if entry["status"] == "ambiguous"],
         "unresolved": [entry for entry in entries if entry["status"] == "unresolved"],
         "files_not_read": skipped,
+        "columns_not_used": resolver.columns_not_used,
         "seed_years": [min(years), max(years)] if years else None,
         "requests_used": resolver.requests,
     }

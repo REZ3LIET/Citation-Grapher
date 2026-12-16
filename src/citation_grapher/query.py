@@ -9,16 +9,9 @@ from pathlib import Path
 import networkx as nx
 
 from .providers.openalex import normalized_text
+from .ranking import DEFAULT_SORT, SORT_KEYS, ranked
 from .render.graph_json import FORMAT, KIND
-
-
-SORT_KEYS = {
-    "cited-here": lambda paper: (-paper["cited_in_graph"], -(paper["cited_total"] or 0)),
-    "cited-total": lambda paper: (-(paper["cited_total"] or 0),),
-    "newest": lambda paper: (-(paper["year"] or 0), -paper["cited_in_graph"]),
-    "oldest": lambda paper: (paper["year"] or 9999, -paper["cited_in_graph"]),
-    "title": lambda paper: (),
-}
+from .topics import KeywordExpressionError, parse_expression
 
 
 class QueryError(Exception):
@@ -33,14 +26,15 @@ def load_graph(run_dir: Path) -> dict:
         raise QueryError(f"{run_dir.name} has no graph.json yet. The run must finish first.")
     graph = json.loads(path.read_text(encoding="utf-8"))
     if graph.get("kind") != KIND or graph.get("format") != FORMAT:
-        raise QueryError(f"{path} was written by another version. Run `citation-grapher render` to rebuild it.")
+        raise QueryError(f"{path} was written by another version of citation-grapher. Rebuild it with "
+                         f"`citation-grapher render --run {run_dir.name}`.")
     return graph
 
 
 def card(paper: dict) -> dict:
     return {key: paper[key] for key in (
         "id", "title", "authors", "year", "venue", "url", "seed", "level", "status", "keywords",
-        "cited_in_graph", "cites_in_graph", "cited_total")} | {"authors": paper["authors"][:4]}
+        "cited_in_graph", "cites_in_graph", "cited_total", "seed_links", "title_keywords", "title_matches", "known")} | {"authors": paper["authors"][:4]}
 
 
 def find(graph: dict, text: str) -> dict:
@@ -50,8 +44,10 @@ def find(graph: dict, text: str) -> dict:
                   "", value, flags=re.I).lower().rstrip("/")
     bare_arxiv = re.sub(r"(v\d+)?(\.pdf)?$", "", bare)
     for paper in graph["papers"]:
-        names = {str(paper[key]).lower() for key in ("id", "doi", "openalex_id", "url") if paper[key]}
-        if value.lower() in names or bare in names or (paper["arxiv_id"] and paper["arxiv_id"].lower() == bare_arxiv):
+        forms = [paper, *({**version, "id": version["canonical_id"]} for version in paper["versions"])]
+        names = {str(form[key]).lower() for form in forms for key in ("id", "doi", "openalex_id", "url") if form[key]}
+        if (value.lower() in names or bare in names
+                or bare_arxiv in {form["arxiv_id"].lower() for form in forms if form["arxiv_id"]}):
             return paper
     wanted = normalized_text(value)
     matches = [paper for paper in graph["papers"] if wanted and normalized_text(paper["title"]) == wanted]
@@ -67,7 +63,9 @@ def find(graph: dict, text: str) -> dict:
 
 
 def papers(graph: dict, *, text=None, keywords=(), year_from=None, year_to=None, level=None,
-           seed=None, unchecked=None, sort="cited-here", limit=20) -> dict:
+           seed=None, unchecked=None, new=False, sort=DEFAULT_SORT, limit=20) -> dict:
+    if new and graph["your_list"] is None:
+        raise QueryError("No list of your papers is saved for this run. Add one with `citation-grapher known LIST`.")
     known = {keyword.casefold() for paper in graph["papers"] for keyword in paper["keywords"]}
     for keyword in keywords:
         if keyword.casefold() not in known:
@@ -81,15 +79,85 @@ def papers(graph: dict, *, text=None, keywords=(), year_from=None, year_to=None,
                 or (year_from is not None and (paper["year"] or 0) < year_from)
                 or (year_to is not None and (paper["year"] or 9999) > year_to)
                 or (level is not None and paper["level"] != level)
+                or (new and (paper["seed"] or paper["known"]))
                 or (seed_id and seed_id not in paper["from_seeds"])
                 or (unchecked is not None and (paper["status"] == "unchecked") != unchecked)
                 or (wanted and wanted not in normalized_text(
                     f"{paper['title']} {' '.join(paper['authors'])} {paper['abstract'] or ''}"))):
             continue
         chosen.append(paper)
-    chosen.sort(key=lambda paper: (*SORT_KEYS[sort](paper), paper["title"], paper["id"]))
+    chosen = ranked(chosen, sort)
     shown = chosen[:limit] if limit else chosen
     return {"total": len(chosen), "shown": len(shown), "papers": [card(paper) for paper in shown]}
+
+
+def rejected(graph: dict, *, text=None, year_from=None, year_to=None, limit=20) -> dict:
+    """Papers that the keywords left out, the ones with most links to the seeds first."""
+    wanted = normalized_text(text) if text else None
+    by_keywords = [item for item in graph["rejected"] if item["reason"] == "keywords"]
+    chosen = [item for item in by_keywords
+              if (year_from is None or (item["year"] or 0) >= year_from)
+              and (year_to is None or (item["year"] or 9999) <= year_to)
+              and (not wanted or wanted in normalized_text(f"{item['title'] or ''} {' '.join(item['authors'])}"))]
+    return {"total": len(chosen), "shown": min(len(chosen), limit or len(chosen)),
+            "left_out_by_year": len(graph["rejected"]) - len(by_keywords),
+            "papers": chosen[:limit] if limit else chosen}
+
+
+def _categories(texts: list[str], kind: str) -> list[tuple[str, object]]:
+    result = []
+    for text in texts:
+        name, equals, filter_text = (part.strip() for part in text.partition("="))
+        if not name or not equals:
+            raise QueryError(f"Write each {kind} as NAME=FILTER, for example \"LLM=llm, language model\". Got {text!r}")
+        if name in (known for known, _ in result):
+            raise QueryError(f"Two {kind}s are named {name!r}")
+        try:
+            result.append((name, parse_expression(filter_text)))
+        except KeywordExpressionError as exc:
+            raise QueryError(f"The filter of {kind} {name!r} is not valid: {exc}") from exc
+    return result
+
+
+def grid(graph: dict, row_texts: list[str], column_texts: list[str], limit: int = 5) -> dict:
+    """Papers per pair of categories. Each category is a keyword filter, and a paper can fit several.
+
+    Rejected papers that fit by title are counted beside it: an empty cell may come from the run's filter.
+    """
+    table_rows, columns = _categories(row_texts, "row"), _categories(column_texts, "column")
+
+    def names(categories, title, abstract):
+        return {name for name, expression in categories if expression.match(title, abstract, 0).status == "matched"}
+
+    kept = [(paper, names(table_rows, paper["title"], paper["abstract"]), names(columns, paper["title"], paper["abstract"]))
+            for paper in ranked(graph["papers"])]
+    by_keywords = [item for item in graph["rejected"] if item["reason"] == "keywords"]
+    left_out = [(names(table_rows, item["title"], None), names(columns, item["title"], None))
+                for item in by_keywords if item["title"]]
+
+    def short(papers):
+        return [{key: paper[key] for key in ("id", "title", "year", "cited_in_graph", "cited_total", "seed_links", "seed")}
+                for paper in (papers[:limit] if limit else papers)]
+
+    cells = []
+    for row, _ in table_rows:
+        for column, _ in columns or [(None, None)]:
+            fitting = [paper for paper, in_rows, in_columns in kept if row in in_rows and (column is None or column in in_columns)]
+            cells.append({
+                "row": row, "column": column, "papers": len(fitting),
+                "rejected_by_title": sum(row in in_rows and (column is None or column in in_columns)
+                                         for in_rows, in_columns in left_out),
+                "top": short(fitting),
+            })
+    outside = [paper for paper, in_rows, in_columns in kept if not in_rows or (columns and not in_columns)]
+    followed = [item["citing"] for item in graph["coverage"] if item["seed"] and item["citing"]]
+    return {
+        "rows": [name for name, _ in table_rows], "columns": [name for name, _ in columns], "cells": cells,
+        "papers": len(kept), "in_no_cell": len(outside), "in_no_cell_top": short(outside),
+        "judged_by_title_only": sum(not paper["abstract"] for paper, _, _ in kept),
+        "rejected_titles_compared": len(left_out), "rejected_without_title": len(by_keywords) - len(left_out),
+        "seeds_not_fully_searched": sum(side["note"] is not None for side in followed), "seeds": len(followed),
+    }
 
 
 def show(graph: dict, text: str, limit: int = 20) -> dict:

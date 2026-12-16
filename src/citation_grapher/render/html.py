@@ -7,6 +7,9 @@ import json
 from importlib import resources
 
 
+NOT_ON_THE_PAGE = {"rejected", "coverage", "your_list"}  # long lists that only the report and the commands use
+
+
 def _asset(name: str) -> str:
     return resources.files(__package__).joinpath("assets", name).read_text(encoding="utf-8")
 
@@ -23,7 +26,7 @@ def build_html(graph: dict) -> str:
     parts = {
         "@@TITLE@@": html.escape(f"Citation graph: {graph['run']['run']}"),
         "@@STYLE@@": _asset("graph.css"),
-        "@@DATA@@": embed_json(graph),
+        "@@DATA@@": embed_json({key: value for key, value in graph.items() if key not in NOT_ON_THE_PAGE}),
         "@@CYTOSCAPE@@": _asset("cytoscape.min.js"),
         "@@SCRIPT@@": _asset("graph.js"),
     }

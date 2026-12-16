@@ -21,6 +21,8 @@ pipx install /path/to/Citation-Grapher
 
 **`interrupted`.** The process ended early. `citation-grapher resume` carries on from the last finished lookup.
 
-**Too many papers.** Narrow the filter (`keywords.md`), shorten the years, or use one direction. **Too few papers:** add variants to each group, widen the years, or expand one level.
+**"written by another version of citation-grapher".** The run is from an older version. `citation-grapher render --run NAME` rebuilds its files without requests. Rejected papers of old runs have no titles, and duplicates stay separate. If the report warns about citations in the wrong direction, run the search again.
+
+**Too many papers.** Narrow the filter (`keywords.md`), shorten the years, or use one direction. **Too few papers:** look at `citation-grapher papers --rejected` for missing words, add variants to each group, widen the years, or expand one level.
 
 **Where files are.** `citation-grapher-out/` in the folder where the command ran. Use `--out-dir` to choose another. Each run has its own folder, which is safe to delete when the run is finished.

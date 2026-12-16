@@ -46,6 +46,16 @@ class Work:
     raw: dict = field(default_factory=dict)
     resolution_method: str | None = None
 
+    @property
+    def versions(self) -> list[dict]:
+        """Other versions of this paper that were merged into it (see discovery/versions.py)."""
+        return self.raw.get("merged_versions", [])
+
+    @property
+    def openalex_ids(self) -> list[str]:
+        ids = [self.openalex_id, *(version["openalex_id"] for version in self.versions)]
+        return [value for value in dict.fromkeys(ids) if value]
+
 
 class _CitationMetaParser(HTMLParser):
     def __init__(self) -> None:
@@ -616,7 +626,7 @@ class OpenAlexClient:
                 payload = self._get(
                     "/works",
                     {
-                        "filter": f"cites:{work.openalex_id},from_publication_date:{min_year}-01-01,to_publication_date:{max_year}-12-31",
+                        "filter": f"cites:{'|'.join(work.openalex_ids)},from_publication_date:{min_year}-01-01,to_publication_date:{max_year}-12-31",
                         # A long list is cut off at the page budget, so start with the best-cited.
                         "sort": "cited_by_count:desc",
                         "per-page": per_page,

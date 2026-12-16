@@ -55,3 +55,15 @@ def test_checkpoint_discards_large_provider_payload_but_keeps_edge_evidence():
         }
     }
 
+
+
+def test_each_parent_keeps_its_own_direction():
+    cites, cited = (Candidate(work("X", 1, 2024), {parent}, {direction}, links={(parent, direction)})
+                    for parent, direction in (("P1", "forward"), ("P2", "backward")))
+    cites.merge(cited)
+    saved = cites.to_checkpoint()
+    assert Candidate.from_checkpoint(saved).links == {("P1", "forward"), ("P2", "backward")}
+    del saved["links"]  # written before links were saved: the pairing is unknown, so no citation is claimed
+    assert Candidate.from_checkpoint(saved).links == set()
+    saved["parents"] = ["P1"]
+    assert Candidate.from_checkpoint(saved).links == {("P1", "forward"), ("P1", "backward")}

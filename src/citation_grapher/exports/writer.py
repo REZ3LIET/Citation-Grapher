@@ -11,19 +11,13 @@ from sqlalchemy import select
 from ..models import CitationRecord, PaperRecord, RunRecord
 
 
-PAPER_COLUMNS = [
-    "paper_id", "title", "authors", "year", "venue", "abstract", "doi", "url",
-    "is_seed", "discovery_depth", "topics", "relevance_scores",
-    "provider_citation_count", "internal_in_count", "internal_out_count",
-    "classification_status", "provenance",
-]
 CITATION_COLUMNS = [
     "citing_paper_id", "cited_paper_id", "citation_provenance",
     "retrieval_date", "citation_context",
 ]
 
 
-def _safe_cell(value):
+def safe_cell(value):
     if isinstance(value, str) and value.startswith(("=", "+", "-", "@")):
         return "'" + value
     return value
@@ -35,35 +29,13 @@ def write_atomic(path: Path, content: str) -> None:
     os.replace(temporary, path)
 
 
-def _paper_row(paper: PaperRecord) -> dict:
-    return {
-        "paper_id": paper.canonical_id,
-        "title": _safe_cell(paper.title),
-        "authors": paper.authors_json,
-        "year": paper.year,
-        "venue": _safe_cell(paper.venue or ""),
-        "abstract": _safe_cell(paper.abstract or ""),
-        "doi": paper.doi or "",
-        "url": paper.url or "",
-        "is_seed": str(paper.is_seed).lower(),
-        "discovery_depth": paper.depth,
-        "topics": paper.topics_json,
-        "relevance_scores": paper.relevance_scores_json,
-        "provider_citation_count": paper.provider_citation_count if paper.provider_citation_count is not None else "",
-        "internal_in_count": paper.internal_in_count,
-        "internal_out_count": paper.internal_out_count,
-        "classification_status": paper.classification_status,
-        "provenance": paper.provenance_json,
-    }
-
-
 def _citation_row(edge: CitationRecord) -> dict:
     return {
         "citing_paper_id": edge.citing_paper_id,
         "cited_paper_id": edge.cited_paper_id,
         "citation_provenance": edge.provenance_json,
         "retrieval_date": edge.retrieval_date,
-        "citation_context": _safe_cell(edge.citation_context or ""),
+        "citation_context": safe_cell(edge.citation_context or ""),
     }
 
 
@@ -96,16 +68,7 @@ def export_run(session, run: RunRecord, runs_dir: Path) -> dict[str, str]:
     ).all()
     paper_ids = {paper.canonical_id for paper in papers}
     if any(edge.citing_paper_id not in paper_ids or edge.cited_paper_id not in paper_ids for edge in citations):
-        raise ValueError("Citation export contains an endpoint absent from papers.csv")
-
-    papers_path = directory / "papers.csv"
-    temporary = papers_path.with_suffix(".csv.tmp")
-    with temporary.open("w", newline="", encoding="utf-8") as handle:
-        writer = csv.DictWriter(handle, fieldnames=PAPER_COLUMNS)
-        writer.writeheader()
-        for paper in papers:
-            writer.writerow(_paper_row(paper))
-    os.replace(temporary, papers_path)
+        raise ValueError("Citation export contains an endpoint that is not a paper of this run")
 
     citations_path = directory / "citations.csv"
     temporary = citations_path.with_suffix(".csv.tmp")
@@ -140,7 +103,6 @@ def export_run(session, run: RunRecord, runs_dir: Path) -> dict[str, str]:
     os.replace(temporary_graph, graphml_path)
 
     return {
-        "papers.csv": str(papers_path),
         "citations.csv": str(citations_path),
         "run_metadata.json": str(metadata_path),
         "graph.graphml": str(graphml_path),

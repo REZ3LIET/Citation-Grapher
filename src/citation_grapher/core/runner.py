@@ -9,6 +9,7 @@ from sqlalchemy.exc import IntegrityError
 
 from .config import Settings
 from ..discovery.scheduler import Candidate, schedule_balanced
+from ..discovery.versions import KnownPapers, merge_version
 from ..exports import export_run
 from ..models import CitationRecord, PaperRecord, RunRecord
 from ..providers import OpenAlexClient, ProviderBudgetExceeded, ProviderRateLimited, Work
@@ -89,7 +90,8 @@ class DiscoveryRunner:
         summary = self._keyword_coverage(coverage, expression)
         entry = next((item for item in summary["levels"] if item.get("level") == level), None)
         if entry is None:
-            entry = {"level": level, "checked": 0, "matched": 0, "rejected": 0, "unchecked": 0}
+            entry = {"level": level, "checked": 0, "matched": 0, "rejected": 0, "unchecked": 0, "found_again": 0,
+                     "versions_merged": 0}
             summary["levels"].append(entry)
         for key, value in delta.items():
             entry[key] = int(entry.get(key) or 0) + value
@@ -168,6 +170,18 @@ class DiscoveryRunner:
         exclusions.append({"reason": reason, "value": value, **details})
         run.exclusions_json = dumps(exclusions)
 
+    @staticmethod
+    def _exclude(excluded: dict, reason: str, work: Work, level: int, parent: str, direction: str) -> None:
+        """Remember a paper that was left out, and every paper that led to it, so that people can review it."""
+        entry = excluded.setdefault((reason, work.canonical_id), {
+            "reason": reason, "value": work.canonical_id, "level": level, "title": work.title,
+            "authors": work.authors[:5], "year": work.year, "url": work.url,
+            "citation_count": work.citation_count, "links": [],
+        })
+        link = [parent, direction]
+        if link not in entry.setdefault("links", []):
+            entry["links"].append(link)
+
     def _mark_incomplete(self, run: RunRecord, reason: str, **details) -> None:
         coverage = loads(run.coverage_json, {})
         coverage["retrieval_complete"] = False
@@ -224,7 +238,7 @@ class DiscoveryRunner:
                 key: work.raw[key]
                 for key in (
                     "bibliography_evidence", "seed_source", "provider", "anthology_id",
-                    "resolution_status",
+                    "resolution_status", "merged_versions",
                 )
                 if key in work.raw
             },
@@ -250,6 +264,21 @@ class DiscoveryRunner:
         session.add(paper)
         session.flush()
         return paper
+
+    @staticmethod
+    def _add_version(paper: PaperRecord, other: Work) -> None:
+        """Merge another version into a paper that is already in the graph."""
+        work = work_from_paper(paper)
+        if not merge_version(work, other):
+            return
+        paper.openalex_id, paper.doi, paper.arxiv_id = work.openalex_id, work.doi, work.arxiv_id
+        paper.url, paper.venue, paper.provider_citation_count = work.url, work.venue, work.citation_count
+        paper.raw_json = dumps({**work.raw, "referenced_works": work.referenced_works})
+
+    @staticmethod
+    def _stored_papers(session, run_id: str) -> dict[str, PaperRecord]:
+        return {paper.canonical_id: paper for paper in session.scalars(
+            select(PaperRecord).where(PaperRecord.run_id == run_id).order_by(PaperRecord.id))}
 
     def _resolve_seeds(self, session, run: RunRecord, provider: OpenAlexClient) -> dict:
         config = loads(run.config_json, {})
@@ -327,6 +356,13 @@ class DiscoveryRunner:
                     "acl_anthology" if work.canonical_id.startswith("acl:") else
                     "arxiv"
                 )
+                stored, known = self._stored_papers(session, run.id), KnownPapers()
+                for paper in stored.values():
+                    known.add(work_from_paper(paper))
+                same = known.find(work)
+                if same and same != work.canonical_id:  # two versions of one paper were given as seeds
+                    self._add_version(stored[same], work)
+                    work.canonical_id = same
                 self._store_paper(
                     session, run.id, work, is_seed=True, depth=0,
                     provenance={"providers": [provider_name],
@@ -382,9 +418,20 @@ class DiscoveryRunner:
             work=work,
             parents={parent.canonical_id},
             directions={direction},
+            links={(parent.canonical_id, direction)},
             frontiers=set(provenance.get("frontiers", [])),
             providers={provider},
         )
+
+    def _take_abstract(self, expression, work: Work, other: Work, counts: dict) -> None:
+        """A paper without a usable abstract takes the one of another version, if that one matches."""
+        if expression is None:
+            return
+        check = lambda item: expression.match(item.title, item.abstract, self.settings.keyword_min_abstract_words).status
+        if check(work) == "unchecked" and check(other) == "matched":
+            work.abstract = other.abstract
+            counts["unchecked"] -= 1
+            counts["matched"] += 1
 
     def _collect_frontier(self, session, run: RunRecord, provider: OpenAlexClient, checkpoint: dict) -> dict:
         config = loads(run.config_json, {})
@@ -398,19 +445,28 @@ class DiscoveryRunner:
             key: Candidate.from_checkpoint(value)
             for key, value in checkpoint.get("candidates", {}).items()
         }
-        retained_count = session.scalar(
-            select(func.count(PaperRecord.id)).where(PaperRecord.run_id == run.id)
-        ) or 0
+        # Papers already in the graph (seeds and earlier levels). Finding one again adds citations
+        # but no paper, so it is neither checked nor counted toward a limit.
+        stored = self._stored_papers(session, run.id)
+        known = KnownPapers()
+        for work in [*(work_from_paper(paper) for paper in stored.values()),
+                     *(candidate.work for key, candidate in candidates.items() if key not in stored)]:
+            known.add(work)
+        retained_count = len(stored)
         level_candidate_limit = min(
             self.settings.max_pending_candidates_per_depth,
             max(0, max_papers - retained_count),
         )
 
+        new_candidates = sum(key not in stored for key in candidates)
         expression = self._keyword_expression(config)
         keyword_rejected = set(checkpoint.get("keyword_rejected", []))
+        excluded = {(item["reason"], item["value"]): item for item in loads(run.exclusions_json, [])}
 
         def seal_candidates(finalize_after: str | None = None) -> dict:
             ordered = schedule_balanced(list(candidates.values()), checkpoint["seed_order"])
+            # Papers already in the graph come first: they only add citations, which a limit must not cut off.
+            ordered.sort(key=lambda item: item.work.canonical_id not in stored)
             checkpoint.update({
                 "stage": "scheduling",
                 "ordered_candidates": [item.to_checkpoint() for item in ordered],
@@ -527,14 +583,33 @@ class DiscoveryRunner:
                 )
             excluded_by_year = 0
             excluded_by_keyword = 0
-            keyword_delta = {"checked": 0, "matched": 0, "rejected": 0, "unchecked": 0}
+            keyword_delta = {"checked": 0, "matched": 0, "rejected": 0, "unchecked": 0, "found_again": 0,
+                             "versions_merged": 0}
             for found_work in found:
+                same = known.find(found_work)
+                if same and same != found_work.canonical_id:
+                    in_years = found_work.year is not None and config["min_year"] <= found_work.year <= config["max_year"]
+                    if in_years:
+                        if same in stored:
+                            self._add_version(stored[same], found_work)
+                        elif merge_version(candidates[same].work, found_work):
+                            keyword_delta["versions_merged"] += 1
+                            self._take_abstract(expression, candidates[same].work, found_work, keyword_delta)
+                        found_work.canonical_id = same
+                if found_work.canonical_id in stored:
+                    candidate = self._candidate_from_work(found_work, parent, direction)
+                    if found_work.canonical_id in candidates:
+                        candidates[found_work.canonical_id].merge(candidate)
+                    else:
+                        candidates[found_work.canonical_id] = candidate
+                        keyword_delta["found_again"] += 1
+                    continue
                 if found_work.year is None:
-                    self._add_exclusion(run, "missing_year", found_work.canonical_id)
+                    self._exclude(excluded, "missing_year", found_work, depth + 1, parent.canonical_id, direction)
                     continue
                 if not config["min_year"] <= found_work.year <= config["max_year"]:
-                    self._add_exclusion(run, "outside_year_range", found_work.canonical_id,
-                                        year=found_work.year)
+                    self._exclude(excluded, "outside_year_range", found_work, depth + 1,
+                                  parent.canonical_id, direction)
                     excluded_by_year += 1
                     continue
                 existing = candidates.get(found_work.canonical_id)
@@ -543,6 +618,8 @@ class DiscoveryRunner:
                 # A paper already admitted (or already rejected) at this level is not re-checked.
                 if expression is not None and existing is None:
                     if found_work.canonical_id in keyword_rejected:
+                        self._exclude(excluded, "keyword_mismatch", found_work, depth + 1,
+                                      parent.canonical_id, direction)
                         continue
                     match = expression.match(
                         found_work.title, found_work.abstract, self.settings.keyword_min_abstract_words,
@@ -552,15 +629,18 @@ class DiscoveryRunner:
                     if match.status == "rejected":
                         keyword_rejected.add(found_work.canonical_id)
                         excluded_by_keyword += 1
-                        self._add_exclusion(run, "keyword_mismatch", found_work.canonical_id,
-                                            level=depth + 1)
+                        self._exclude(excluded, "keyword_mismatch", found_work, depth + 1,
+                                      parent.canonical_id, direction)
                         continue
                 candidate = self._candidate_from_work(found_work, parent, direction)
                 if existing:
                     existing.merge(candidate)
-                elif len(candidates) < level_candidate_limit:
+                elif new_candidates < level_candidate_limit:
                     candidates[found_work.canonical_id] = candidate
+                    known.add(found_work)
+                    new_candidates += 1
                 else:
+                    checkpoint["not_admitted"] = 1
                     self._mark_incomplete(
                         run, "level_paper_capacity", level=depth + 1,
                         limit=level_candidate_limit,
@@ -570,6 +650,7 @@ class DiscoveryRunner:
                         else "collection_budget_reached"
                     )
                     break
+            run.exclusions_json = dumps(list(excluded.values()))
             if parent.is_seed:
                 for seed_result in checkpoint.get("seed_results", []):
                     if seed_result.get("canonical_id") == parent.canonical_id:
@@ -661,6 +742,7 @@ class DiscoveryRunner:
                 "frontiers": sorted(candidate.frontiers),
                 "directions": sorted(candidate.directions),
                 "parents": sorted(candidate.parents),
+                "links": sorted(candidate.links),
             }
             if candidate.work.raw.get("resolution_status"):
                 paper_provenance["resolution_status"] = candidate.work.raw["resolution_status"]
@@ -677,12 +759,12 @@ class DiscoveryRunner:
                 for frontier in candidate.frontiers:
                     contributions[frontier] = contributions.get(frontier, 0) + 1
                 run.counters_json = dumps(counters)
-            for parent_id in candidate.parents:
-                if "backward" in candidate.directions:
+            for parent_id, direction in sorted(candidate.links):
+                if direction == "backward":
                     self._add_edge(session, run.id, parent_id, paper.canonical_id,
                                    {"providers": sorted(candidate.providers), "stage": "discovery",
                                     "evidence": "source_bibliography"})
-                if "forward" in candidate.directions:
+                else:
                     self._add_edge(session, run.id, paper.canonical_id, parent_id,
                                    {"providers": sorted(candidate.providers), "stage": "discovery"})
             checkpoint["schedule_index"] = index + 1
@@ -702,7 +784,7 @@ class DiscoveryRunner:
             coverage = loads(run.coverage_json, {})
             coverage["unprocessed_candidates"] = max(
                 0, len(ordered) - checkpoint.get("schedule_index", 0)
-            )
+            ) + checkpoint.pop("not_admitted", 0)
             run.coverage_json = dumps(coverage)
             run.checkpoint_json = dumps(checkpoint)
             session.commit()
@@ -722,7 +804,7 @@ class DiscoveryRunner:
             "direction_index": 0, "operation_index": 0,
             "retrieval_order": "direction_first", "candidates": {}, "retrievals": [],
             "stage": "collecting", "ordered_candidates": [], "schedule_index": 0,
-            "next_frontier": [], "keyword_rejected": [],
+            "next_frontier": [],
             "highest_completed_level": depth,
         })
         run.checkpoint_json = dumps(checkpoint)
@@ -734,12 +816,14 @@ class DiscoveryRunner:
         run.phase = "completing_edges"
         session.commit()
         papers = session.scalars(select(PaperRecord).where(PaperRecord.run_id == run.id)).all()
-        by_openalex = {paper.openalex_id: paper.canonical_id for paper in papers if paper.openalex_id}
+        by_openalex = {identifier: paper.canonical_id for paper in papers
+                       for identifier in work_from_paper(paper).openalex_ids}
         paper_ids = {paper.canonical_id for paper in papers}
         for paper in papers:
             raw = loads(paper.raw_json, {})
-            for ref in raw.get("referenced_works", []) or []:
-                target = by_openalex.get(ref.rsplit("/", 1)[-1])
+            references = raw.get("referenced_works", []) or []
+            # A paper may cite several versions of one paper, which is still one citation.
+            for target in dict.fromkeys(by_openalex.get(ref.rsplit("/", 1)[-1]) for ref in references):
                 if target in paper_ids:
                     self._add_edge(session, run.id, paper.canonical_id, target,
                                    {"provider": "openalex", "stage": "edge_completion"})

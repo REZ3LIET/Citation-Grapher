@@ -24,6 +24,7 @@ class Item:
     identifiers: list[str] = field(default_factory=list)
     title: str | None = None
     problem: str | None = None
+    columns_not_used: list[str] = field(default_factory=list)  # of the whole table, on its first item
 
     @property
     def label(self) -> str:
@@ -34,15 +35,38 @@ def _clean_key(key) -> str:
     return re.sub(r"[^a-z0-9]+", "_", str(key or "").strip().lower()).strip("_")
 
 
+def column_role(name) -> str | None:
+    """The known key a column name stands for, or None.
+
+    Extra words must be harmless: "Paper Link" is the paper's link, but "Code Link" may lead to
+    another paper, and "Publication Title" and "Source title" are the journal in Zotero and Scopus.
+    """
+    key = _clean_key(name)
+    if key in ID_KEYS or key in TITLE_KEYS:
+        return key
+    words = set(key.split("_"))
+    if words - {"paper", "article"} == {"title"}:
+        return "title"
+    rest = words - {"paper", "article", "publication"}
+    kinds = rest & {"doi", "arxiv", "openalex"}
+    if len(kinds) == 1 and rest - kinds <= {"link", "url", "id"}:
+        return kinds.pop()
+    if rest & {"link", "url"} and rest <= {"link", "url", "pdf", "acl", "anthology"}:
+        return "url"
+    return None
+
+
 def _from_mapping(row: dict, source: str) -> Item:
-    values = {_clean_key(key): str(value).strip() for key, value in row.items()
-              if isinstance(value, (str, int, float)) and str(value).strip()}
+    values: dict[str, list[str]] = {}
+    for name, value in row.items():
+        role = column_role(name)
+        if role and isinstance(value, (str, int, float)) and str(value).strip():
+            values.setdefault(role, []).append(str(value).strip())
     identifiers = []
-    for key in ID_KEYS:
-        value = values.get(key)
-        if not value:
-            continue
-        if key in {"arxiv_id", "arxiv"} and re.fullmatch(r"[\w.\-/]+", value):
+    for key, value in ((key, value) for key in ID_KEYS for value in values.get(key, [])):
+        if re.match(r"(?:www\.|dx\.)?(?:arxiv|doi|openalex|aclanthology)\.org/", value, re.I):
+            value = f"https://{value}"
+        elif key in {"arxiv_id", "arxiv"} and re.fullmatch(r"[\w.\-/]+", value):
             value = f"arxiv:{value}"
         if key in {"paper_id", "id"}:
             acl = re.fullmatch(r"acl:(.+)", value, re.I)
@@ -50,10 +74,19 @@ def _from_mapping(row: dict, source: str) -> Item:
                 value = f"https://aclanthology.org/{acl.group(1)}/"
         if value not in identifiers:
             identifiers.append(value)
-    title = next((values[key] for key in TITLE_KEYS if key in values), None)
+    title = next((values[key][0] for key in TITLE_KEYS if key in values), None)
     if not identifiers and not title:
         return Item(source, problem="No ID, URL or title in this entry")
     return Item(source, identifiers, title)
+
+
+def _row(header: list[str], cells: list[str]) -> dict:
+    """Cells by column name. A repeated name keeps its first cell that is not empty."""
+    row: dict[str, str] = {}
+    for name, cell in zip(header, cells):
+        if not row.get(name, "").strip():
+            row[name] = cell
+    return row
 
 
 def _read_table(text: str, name: str, delimiter: str) -> list[Item]:
@@ -61,9 +94,12 @@ def _read_table(text: str, name: str, delimiter: str) -> list[Item]:
     filled = [(number, row) for number, row in enumerate(rows, 1) if any(cell.strip() for cell in row)]
     if not filled:
         return []
-    header = [_clean_key(cell) for cell in filled[0][1]]
-    if set(header) & {*ID_KEYS, *TITLE_KEYS}:
-        return [_from_mapping(dict(zip(header, row)), f"{name} row {number}") for number, row in filled[1:]]
+    header = [cell.strip() for cell in filled[0][1]]
+    if any(column_role(cell) for cell in header):
+        items = [_from_mapping(_row(header, row), f"{name} row {number}") for number, row in filled[1:]]
+        if items:
+            items[0].columns_not_used = [cell for cell in header if cell and not column_role(cell)]
+        return items
     if all(len([cell for cell in row if cell.strip()]) == 1 for _, row in filled):
         return [Item(f"{name} row {number}", title=next(cell.strip() for cell in row if cell.strip()))
                 for number, row in filled]

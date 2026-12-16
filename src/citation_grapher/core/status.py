@@ -40,7 +40,7 @@ def _incomplete(limitations: list[dict]) -> list[dict]:
             largest = max(gaps, key=lambda item: item["known_total"] - item["retrieved"])
             entry["largest_gap"] = {key: largest.get(source) for key, source in (
                 ("paper", "parent"), ("collected", "retrieved"), ("known", "known_total"))}
-            entry["meaning"] += f" Largest gap: {largest['retrieved']} of {largest['known_total']} collected for one paper."
+            entry["meaning"] += f" Least complete: {largest['retrieved']} of {largest['known_total']} collected for one paper."
         result.append(entry)
     return result
 
@@ -65,9 +65,7 @@ def describe(store: RunStore, *, busy: bool | None = None) -> dict:
     with store.sessions() as session:
         record = store.run(session)
         run, checkpoint = summarize(record), loads(record.checkpoint_json, {})
-        papers = session.scalar(
-            select(func.count(PaperRecord.id)).where(PaperRecord.run_id == store.run_id)
-        ) or 0
+        kept = set(session.scalars(select(PaperRecord.canonical_id).where(PaperRecord.run_id == store.run_id)))
         seeds = session.scalar(
             select(func.count(PaperRecord.id)).where(
                 PaperRecord.run_id == store.run_id, PaperRecord.is_seed.is_(True))
@@ -80,7 +78,7 @@ def describe(store: RunStore, *, busy: bool | None = None) -> dict:
         "phase": run.phase,
         "outcome": run.outcome,
         "error": run.error,
-        "papers_kept": papers,
+        "papers_kept": len(kept),
         "seeds": seeds,
         "citations": run.counters.get("citations"),
         "settings": {
@@ -104,13 +102,17 @@ def describe(store: RunStore, *, busy: bool | None = None) -> dict:
         "files": {
             name: str((store.run_dir / name).resolve())
             for name in ("graph.html", "REPORT.md", "graph.json", "papers.csv", "citations.csv",
+                         "rejected.csv", "coverage.csv",
                          "graph.graphml", "run_metadata.json")
             if (store.run_dir / name).is_file()
         },
     }
     if state == "paused":
         # What the user is deciding about: papers already found at this level but not added yet.
-        result["papers_waiting"] = len(checkpoint.get("ordered_candidates", [])) - checkpoint.get("schedule_index", 0)
+        waiting = checkpoint.get("ordered_candidates", [])[checkpoint.get("schedule_index", 0):]
+        result["papers_waiting"] = sum(item["work"]["canonical_id"] not in kept for item in waiting)
+    if run.coverage.get("unprocessed_candidates"):
+        result["papers_not_added"] = run.coverage["unprocessed_candidates"]
     step = _next_step(state, store.run_id)
     if step:
         result["next"] = step

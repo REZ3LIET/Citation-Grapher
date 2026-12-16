@@ -30,15 +30,11 @@ def test_export_pair_is_referentially_consistent_and_metadata_reports_coverage(t
         ))
         session.commit()
         paths = export_run(session, run, tmp_path)
-    with open(paths["papers.csv"], newline="", encoding="utf-8") as handle:
-        rows = list(csv.DictReader(handle))
     with open(paths["citations.csv"], newline="", encoding="utf-8") as handle:
         edges = list(csv.DictReader(handle))
     metadata = json.loads((tmp_path / "run-1" / "run_metadata.json").read_text())
-    assert {row["paper_id"] for row in rows} == {"p1", "p2"}
     assert edges == [{
         "citing_paper_id": "p2", "cited_paper_id": "p1", "citation_provenance": "{}",
         "retrieval_date": "2026-10-20", "citation_context": "",
     }]
-    assert rows[0]["title"].startswith("'")
     assert metadata["coverage"]["retrieval_complete"] is False

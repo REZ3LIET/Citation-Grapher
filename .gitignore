@@ -6,24 +6,17 @@ build/
 .pytest_cache/
 .coverage
 .venv/
+# Left over from the web version (see branch backup_v1_dec16); safe to delete
 node_modules/
-frontend/dist/
-*.tsbuildinfo
-frontend/vite.config.js
-frontend/vite.config.d.ts
-data/*.db
-data/*.db-*
-data/runs/*
-!data/runs/.gitkeep
-.env*
-!.env.example
+frontend/
+data/
 
-# Run data created when the backend is started from frontend/ (relative data paths)
-frontend/data/
+# Saved runs
+citation-grapher-out/
+.env*
 
 # Test coverage reports
 htmlcov/
-frontend/coverage/
 
 # OS and local tool files
 .DS_Store

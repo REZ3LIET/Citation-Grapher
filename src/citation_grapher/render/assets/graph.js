@@ -1,0 +1,195 @@
+'use strict';
+(() => {
+  const graph = JSON.parse(document.getElementById('data').textContent);
+  const $ = (id) => document.getElementById(id);
+  const papers = graph.papers, byId = new Map(papers.map((paper) => [paper.id, paper]));
+  const cites = new Map(papers.map((paper) => [paper.id, []])), citedBy = new Map(papers.map((paper) => [paper.id, []]));
+  for (const { source, target } of graph.citations) { cites.get(source).push(target); citedBy.get(target).push(source); }
+  const years = papers.map((paper) => paper.year).filter(Boolean);
+  const firstYear = Math.min(...years), lastYear = Math.max(...years);
+  const chosen = new Set();
+  let selected = null, visible = [];
+
+  // Paper text is only ever inserted as text, never as HTML.
+  const el = (tag, props = {}, ...children) => {
+    const node = Object.assign(document.createElement(tag), props);
+    node.append(...children.filter((child) => child !== null));
+    return node;
+  };
+  const safeUrl = (value) => {
+    try { const url = new URL(value); return ['http:', 'https:'].includes(url.protocol) ? url.href : null; } catch { return null; }
+  };
+  const plural = (count, word) => `${count} ${word}${count === 1 ? '' : 's'}`;
+  const who = (paper) => [paper.authors.length > 1 ? `${paper.authors[0]} et al.` : paper.authors[0], paper.year].filter(Boolean).join(', ');
+
+  // --- heading and filters
+  const run = graph.run, seeds = papers.filter((paper) => paper.seed);
+  $('heading').textContent = seeds.length === 1 ? seeds[0].title : `${seeds[0].title} and ${plural(seeds.length - 1, 'more seed')}`;
+  $('summary').textContent = `${plural(papers.length, 'paper')}, ${plural(graph.citations.length, 'citation')}. Keywords: ${run.settings.keywords || 'none'}`;
+  if (run.state === 'partial') {
+    $('partial').hidden = false;
+    const reasons = run.incomplete_because.map((item) => item.meaning);
+    $('partial').textContent = `This graph is incomplete. ${reasons.join(' ') || 'The run was stopped early.'} See REPORT.md.`;
+  }
+  const counts = new Map();
+  papers.forEach((paper) => paper.keywords.forEach((keyword) => counts.set(keyword, (counts.get(keyword) || 0) + 1)));
+  [...counts].sort((a, b) => b[1] - a[1]).forEach(([keyword, count]) => {
+    const chip = el('button', { type: 'button', textContent: `${keyword} ${count}`, title: 'Papers must have every keyword you pick' });
+    chip.setAttribute('aria-pressed', 'false');
+    chip.addEventListener('click', () => {
+      chosen.has(keyword) ? chosen.delete(keyword) : chosen.add(keyword);
+      chip.setAttribute('aria-pressed', String(chosen.has(keyword)));
+      applyFilters();
+    });
+    $('chips').append(chip);
+  });
+  if (!papers.some((paper) => paper.status === 'unchecked')) { $('unchecked-label').hidden = true; $('legend-unchecked').hidden = true; }
+
+  // --- graph
+  const color = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+  const size = (paper) => (paper.seed ? 26 : 12) + Math.min(16, Math.sqrt(paper.cited_in_graph) * 4);
+  const headingText = ({ layer, papers: count }) => {
+    if (layer === 0) return `Seeds (${count})`;
+    const side = layer < 0 ? 'Cited work' : 'Citing work';
+    return `${side}, level ${Math.abs(layer)} (${count})`;
+  };
+  const style = () => [
+    { selector: 'node.paper', style: { width: 'data(size)', height: 'data(size)', 'background-color': color('--matched'), 'border-width': 1.5, 'border-color': color('--page') } },
+    { selector: 'node.unchecked', style: { 'background-color': color('--page'), 'border-width': 2, 'border-color': color('--muted') } },
+    { selector: 'node.seed', style: { shape: 'diamond', 'background-color': color('--seed') } },
+    { selector: 'node.heading', style: { 'background-opacity': 0, 'border-width': 0, width: 1, height: 1, label: 'data(label)', color: color('--muted'), 'font-size': 20, 'text-wrap': 'wrap', 'text-max-width': 300, events: 'no' } },
+    { selector: 'edge', style: { width: 1, 'curve-style': 'straight', 'line-color': color('--edge'), 'target-arrow-color': color('--edge'), 'target-arrow-shape': 'triangle', 'arrow-scale': .7, opacity: graph.citations.length > 600 ? .35 : .6 } },
+    { selector: '.faded', style: { opacity: .12 } },
+    { selector: 'edge.active', style: { width: 2, opacity: 1, 'line-color': color('--text'), 'target-arrow-color': color('--text'), 'z-index': 5 } },
+    { selector: 'node.picked', style: { 'border-width': 4, 'border-color': color('--text') } },
+    { selector: '.hidden', style: { display: 'none' } },
+  ];
+  const cy = cytoscape({
+    container: $('graph'), minZoom: .03, maxZoom: 4, boxSelectionEnabled: false, autounselectify: true,
+    elements: [
+      ...papers.map((paper) => ({ group: 'nodes', data: { id: paper.id, size: size(paper) }, position: { x: paper.x, y: paper.y }, classes: `paper ${paper.seed ? 'seed' : paper.status}` })),
+      ...graph.layers.map((layer) => ({ group: 'nodes', data: { id: `heading ${layer.layer}`, label: headingText(layer) }, position: { x: layer.x, y: layer.y }, classes: 'heading', selectable: false, grabbable: false })),
+      ...graph.citations.map(({ source, target }, index) => ({ group: 'edges', data: { id: `citation ${index}`, source, target } })),
+    ],
+    style: style(), layout: { name: 'preset', fit: true, padding: 40 },
+  });
+  matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => cy.style(style()));
+  const fit = () => cy.fit(cy.elements(':visible'), 40);
+
+  function setLayout(name) {
+    cy.nodes('.heading').toggleClass('hidden', name !== 'layers');
+    if (name === 'layers') {
+      cy.nodes('.paper').positions((node) => { const paper = byId.get(node.id()); return { x: paper.x, y: paper.y }; });
+      fit();
+    } else {
+      $('busy').hidden = false;
+      // Let the notice appear first: the layout blocks the page for a few seconds on large graphs.
+      setTimeout(() => {
+        cy.elements().not('.heading').not('.hidden').layout({ name: 'cose', animate: false, padding: 40, randomize: true, idealEdgeLength: () => 110, nodeRepulsion: () => 60000, nodeOverlap: 24, numIter: papers.length > 400 ? 250 : 800 }).run();
+        $('busy').hidden = true;
+      }, 50);
+    }
+  }
+
+  // --- selection
+  function pathToSeed(id) {
+    const previous = new Map([[id, null]]), queue = [id];
+    while (queue.length) {
+      const current = queue.shift();
+      if (byId.get(current).seed) {
+        const steps = [];
+        for (let step = current; step !== null; step = previous.get(step)) steps.unshift(step);
+        return steps;
+      }
+      for (const next of [...cites.get(current), ...citedBy.get(current)]) if (!previous.has(next)) { previous.set(next, current); queue.push(next); }
+    }
+    return [];
+  }
+  function highlight() {
+    cy.elements().removeClass('faded active picked');
+    if (!selected) return;
+    const node = cy.getElementById(selected), path = new Set(pathToSeed(selected));
+    const active = node.connectedEdges().union(cy.edges().filter((edge) => path.has(edge.source().id()) && path.has(edge.target().id())));
+    cy.elements().not('.heading').not(active).not(active.connectedNodes()).not(node).addClass('faded');
+    active.addClass('active');
+    node.addClass('picked');
+  }
+  function select(id) { selected = id; highlight(); renderPanel(); $('panel').scrollTop = 0; }
+
+  // --- side panel: the list doubles as the table view of the graph
+  const item = (paper, note) => {
+    const button = el('button', { type: 'button' }, el('b', { textContent: paper.title }), el('small', { textContent: [who(paper), note].filter(Boolean).join(' · ') }));
+    button.addEventListener('click', () => select(paper.id));
+    return el('li', {}, button);
+  };
+  const statusText = { seed: 'Seed paper', matched: 'Matches the keywords', unchecked: 'Not checked: no usable abstract', unfiltered: 'No keyword filter' };
+  function linked(title, ids) {
+    if (!ids.length) return [];
+    const list = ids.map((id) => byId.get(id)).sort((a, b) => b.cited_in_graph - a.cited_in_graph || a.title.localeCompare(b.title));
+    return [el('h3', { textContent: `${title} (${ids.length})` }), el('ol', {}, ...list.map((paper) => item(paper)))];
+  }
+  function renderPanel() {
+    const panel = $('panel');
+    if (!selected) {
+      const shown = visible.slice(0, 300);
+      panel.replaceChildren(
+        el('h2', { textContent: plural(visible.length, 'paper') }),
+        el('p', { className: 'muted', textContent: visible.length ? 'Most cited within this graph first. Pick one for details.' : 'No paper fits these filters.' }),
+        el('ol', {}, ...shown.map((paper) => item(paper, paper.seed ? 'seed' : paper.cited_in_graph ? `cited by ${paper.cited_in_graph} here` : paper.status === 'unchecked' ? 'unchecked' : ''))),
+        ...(visible.length > shown.length ? [el('p', { className: 'muted', textContent: `${visible.length - shown.length} more. Narrow the filters to see them.` })] : []));
+      return;
+    }
+    const paper = byId.get(selected), url = safeUrl(paper.url), path = pathToSeed(selected);
+    const back = el('button', { type: 'button', textContent: 'All papers' });
+    back.addEventListener('click', () => select(null));
+    panel.replaceChildren(...[
+      back, el('h2', { textContent: paper.title, style: 'margin-top:12px' }),
+      el('p', { textContent: paper.authors.join(', ') }),
+      el('p', { className: 'muted', textContent: [paper.year, paper.venue].filter(Boolean).join(' · ') }),
+      el('p', { className: 'muted', textContent: `${statusText[paper.status] || paper.status}. ${paper.cited_total === null ? 'Total citations unknown' : plural(paper.cited_total, 'citation') + ' overall'}, ${paper.cited_in_graph} in this graph.` }),
+      paper.keywords.length ? el('div', { className: 'tags' }, ...paper.keywords.map((keyword) => el('span', { textContent: keyword }))) : null,
+      url ? el('p', { style: 'margin-top:8px' }, el('a', { href: url, target: '_blank', rel: 'noopener noreferrer', textContent: 'Open the paper' })) : null,
+      el('p', { className: 'abstract', textContent: paper.abstract || 'No abstract available.' }),
+      ...(path.length > 1 ? [el('h3', { textContent: 'Path to the nearest seed' }), el('ol', {}, ...path.slice(1).map((id, index) => item(byId.get(id), cites.get(path[index]).includes(id) ? 'cited by the paper above' : 'cites the paper above')))] : []),
+      ...linked('Cites', cites.get(selected)), ...linked('Cited by', citedBy.get(selected)),
+    ].filter(Boolean));
+  }
+
+  // --- filtering; seeds stay on the graph as reference points
+  function applyFilters() {
+    const words = $('search').value.toLowerCase().split(/\s+/).filter(Boolean);
+    const from = Number($('from').value) || firstYear, to = Number($('to').value) || lastYear;
+    const fits = (paper) => {
+      if (paper.year < from || paper.year > to || (paper.status === 'unchecked' && !$('unchecked').checked)) return false;
+      if ([...chosen].some((keyword) => !paper.keywords.includes(keyword))) return false;
+      const text = `${paper.title} ${paper.authors.join(' ')} ${paper.abstract || ''}`.toLowerCase();
+      return words.every((word) => text.includes(word));
+    };
+    visible = papers.filter(fits).sort((a, b) => b.cited_in_graph - a.cited_in_graph || (b.cited_total || 0) - (a.cited_total || 0));
+    const ids = new Set(visible.map((paper) => paper.id));
+    cy.batch(() => cy.nodes('.paper').forEach((node) => { node.toggleClass('hidden', !ids.has(node.id()) && !byId.get(node.id()).seed); }));
+    if (selected && !ids.has(selected) && !byId.get(selected).seed) selected = null;
+    highlight(); renderPanel();
+  }
+  function reset() {
+    $('search').value = ''; $('from').value = firstYear; $('to').value = lastYear; $('unchecked').checked = true;
+    chosen.clear(); document.querySelectorAll('#chips button').forEach((chip) => chip.setAttribute('aria-pressed', 'false'));
+    selected = null; applyFilters(); fit();
+  }
+  $('filters').addEventListener('submit', (event) => event.preventDefault());
+  $('filters').addEventListener('input', (event) => { if (event.target !== $('layout')) applyFilters(); });
+  $('layout').addEventListener('change', (event) => setLayout(event.target.value));
+  $('fit').addEventListener('click', fit);
+  $('reset').addEventListener('click', reset);
+  cy.on('tap', (event) => { if (event.target === cy) select(null); });
+  cy.on('tap', 'node.paper', (event) => select(event.target.id()));
+  cy.on('mouseover', 'node.paper', (event) => {
+    const paper = byId.get(event.target.id()), at = event.renderedPosition, tip = $('tip');
+    tip.textContent = `${paper.title} (${who(paper)})`; tip.hidden = false;
+    tip.style.left = `${Math.min(at.x + 12, $('graph').clientWidth - 310)}px`; tip.style.top = `${at.y + 14}px`;
+  });
+  cy.on('mouseout pan zoom', () => { $('tip').hidden = true; });
+  let resizing; window.addEventListener('resize', () => { clearTimeout(resizing); resizing = setTimeout(() => { cy.resize(); fit(); }, 150); });
+  reset();
+  window.citationGraph = { cy, select };
+})();

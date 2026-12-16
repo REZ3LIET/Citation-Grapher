@@ -1,0 +1,530 @@
+"""Command line for agents and shells. Results go to stdout, progress to stderr."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import signal
+import sys
+import time
+from datetime import date
+from pathlib import Path
+
+from pydantic import SecretStr, ValidationError
+
+from . import __version__, install, query
+from .core import key, runs
+from .core.config import Settings
+from .core.runner import DiscoveryRunner, loads
+from .core.status import EXIT_CODES, describe
+from .core.store import RunBusy, RunStore, StoreError
+from .core.workspace import Workspace
+from .inputs import is_identifier, resolve_inputs
+from .render import render_run
+from .schemas import RunCreate
+from .topics import KeywordExpressionError, parse_expression
+
+
+BAD_INPUT = 2
+NEEDS_ANSWER = 3
+
+
+class UsageError(Exception):
+    """The request cannot be carried out as given."""
+
+    def __init__(self, message: str, **details):
+        super().__init__(message)
+        self.details = details
+
+
+def emit(args, payload: dict, text: str) -> None:
+    print(json.dumps(payload, ensure_ascii=False, indent=2) if args.json else text)
+
+
+def note(message: str) -> None:
+    print(message, file=sys.stderr, flush=True)
+
+
+# --- running -----------------------------------------------------------------------------
+
+
+class Progress:
+    """Print a line when the phase changes and at most every two seconds in between."""
+
+    def __init__(self):
+        self.phase = None
+        self.printed = 0.0
+
+    def __call__(self, run) -> None:
+        now = time.monotonic()
+        if run.phase == self.phase and now - self.printed < 2:
+            return
+        self.phase, self.printed = run.phase, now
+        if run.phase == "resolving":
+            note("Looking up the seed papers")
+            return
+        level = loads(run.counters_json, {}).get("level_progress") or {}
+        counts = loads(run.coverage_json, {}).get("keyword_filter", {}).get("levels", [])
+        kept = sum(item["matched"] + item["unchecked"] for item in counts)
+        note(f"Level {level.get('level')}: {level.get('done')}/{level.get('total')} lookups, {kept} relevant papers found")
+
+
+def status_text(status: dict) -> str:
+    settings = status["settings"]
+    lines = [
+        f"Run {status['run']}: {status['state']}" + (f" ({status['outcome']})" if status["outcome"] else ""),
+        f"  Papers kept: {status['papers_kept']} ({status['seeds']} of them seeds), citations: {status['citations'] or 0}",
+        f"  Keywords: {settings['keywords']}",
+        f"  Years {settings['from']}-{settings['to']}, level {settings['level']}, "
+        f"pause at {settings['pause_at'] or 'never'}, maximum {settings['max_papers']}",
+    ]
+    if status["state"] in {"running", "interrupted"} and status["progress"]:
+        progress = status["progress"]
+        lines.append(f"  Level {progress['level']}: {progress['done']}/{progress['total']} lookups")
+    for level in status["keyword_counts"]:
+        lines.append(f"  Level {level['level']}: {level['checked']} checked, {level['matched']} matched, "
+                     f"{level['unchecked']} unchecked, {level['rejected']} rejected")
+    if "papers_waiting" in status:
+        lines.append(f"  Waiting at the pause: {status['papers_waiting']} more relevant papers found at this level")
+    for problem in status["seed_problems"]:
+        lines.append(f"  Seed not used: {problem['input']} ({problem['status']})")
+    for item in status["incomplete_because"]:
+        lines.append(f"  Incomplete: {item['meaning']} ({item['count']}x)")
+    if status["error"]:
+        lines.append(f"  Error: {status['error']}")
+    lines.append(f"  Folder: {status['folder']}")
+    if "graph.html" in status["files"]:
+        lines.append(f"  Graph: {status['files']['graph.html']}")
+    if status.get("next"):
+        lines.append(f"  Next: {status['next']}")
+    return "\n".join(lines)
+
+
+def settings_for(args) -> Settings:
+    settings = Settings()
+    if args.out_dir:
+        settings.runs_dir = Path(args.out_dir)
+    return settings
+
+
+def online_settings(args) -> Settings:
+    """Settings for commands that contact the databases. A key that cannot be used stops them here,
+    because going on without it would quietly use the small shared allowance."""
+    settings = settings_for(args)
+    try:
+        key.apply_key(settings)
+        if settings.openalex_api_key:
+            key.check(settings)
+    except key.KeyProblem as exc:
+        raise UsageError(f"{exc}. Fix the key with `citation-grapher key --from`, or go without one: "
+                         "`citation-grapher key --none`.", openalex_key_problem=True) from exc
+    return settings
+
+
+def execute(args, store: RunStore, settings: Settings) -> int:
+    """Work on an open, locked run and report where it ended."""
+    settings = settings.model_copy(update={"runs_dir": store.run_dir.parent})
+    try:
+        DiscoveryRunner(settings, store.sessions, Progress()).execute(store.run_id)
+    except KeyboardInterrupt:
+        note("Interrupted. Everything up to the last finished lookup is saved.")
+    status = describe(store, busy=False)
+    if status["state"] in {"completed", "partial"}:
+        render_run(store, status)
+        status = describe(store, busy=False)  # now lists the rendered files
+    emit(args, status, status_text(status))
+    return EXIT_CODES[status["state"]]
+
+
+def change_and_execute(args, change) -> int:
+    """Apply a state change to a saved run and carry on with it, holding its lock throughout."""
+    settings = online_settings(args)
+    store = Workspace(settings.runs_dir).open(args.run)
+    with store.exclusive():
+        with store.sessions() as session:
+            change(session, store.run(session))
+        return execute(args, store, settings)
+
+
+# --- seeds -------------------------------------------------------------------------------
+
+
+SEEDS_KIND = "citation-grapher-seeds"
+ABSTRACTS_UP_TO = 20  # papers; longer lists would flood the agent's context
+
+
+def read_seeds_file(path: Path) -> list[dict] | None:
+    """The papers in a file written by `resolve --out`, or None when it is something else."""
+    if path.suffix.lower() != ".json" or not path.is_file():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (ValueError, OSError):
+        return None
+    return data["papers"] if isinstance(data, dict) and data.get("kind") == SEEDS_KIND else None
+
+
+def write_seeds_file(path: Path, papers: list[dict]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    slim = [{key: value for key, value in paper.items() if key != "abstract"} for paper in papers]
+    path.write_text(json.dumps({"kind": SEEDS_KIND, "papers": slim}, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def resolve_text(result: dict) -> str:
+    def line(paper):
+        authors = ", ".join(paper["authors"][:2]) + (" et al." if len(paper["authors"]) > 2 else "")
+        return f"{paper['title']} ({authors}, {paper['year']}) [{paper['seed']}]"
+
+    lines = [f"Found {len(result['papers'])} papers"]
+    lines += [f"  {line(paper)}" for paper in result["papers"]]
+    for entry in result["ambiguous"]:
+        lines.append(f"Choose one for {entry['input']!r} ({entry['reason']}):")
+        lines += [f"  {number}. {line(paper)}" for number, paper in enumerate(entry["candidates"], 1)]
+    lines += [f"Not found: {entry['input']} ({entry['source']}): {entry['reason']}" for entry in result["unresolved"]]
+    if result["files_not_read"]:
+        lines.append(f"Files not read: {', '.join(result['files_not_read'])}")
+    return "\n".join(lines)
+
+
+def cmd_resolve(args) -> int:
+    out = Path(args.out) if args.out else None
+    saved = read_seeds_file(out) if out and args.append else []
+    if saved is None and out.exists():
+        raise UsageError(f"{out} is not a seeds file, so nothing can be added to it")
+    result = resolve_inputs(args.inputs, online_settings(args), note)
+    if out:
+        merged = {paper["canonical_id"]: paper for paper in [*(saved or []), *result["papers"]]}
+        write_seeds_file(out, list(merged.values()))
+        result["seeds_file"], result["papers_in_seeds_file"] = str(out), len(merged)
+    for paper in result["papers"]:
+        abstract = paper.pop("abstract", None)
+        if abstract and len(result["papers"]) <= ABSTRACTS_UP_TO:
+            paper["abstract"] = abstract[:800]
+    emit(args, result, resolve_text(result))
+    return NEEDS_ANSWER if result["ambiguous"] or result["unresolved"] else 0
+
+
+def collect_seeds(args, settings: Settings) -> tuple[list[str], str]:
+    """Seed IDs for a run and a label for its folder. Unclear inputs stop here instead of being dropped."""
+    seeds, labels, others = [], [], []
+    for value in args.seeds:
+        papers = read_seeds_file(Path(value))
+        if papers is not None:
+            seeds += [paper["seed"] for paper in papers]
+            labels += [paper["title"] for paper in papers]
+        elif is_identifier(value):
+            seeds.append(value)
+            labels.append(value)
+        else:
+            others.append(value)
+    if others:
+        result = resolve_inputs(others, settings, note)
+        unclear = result["ambiguous"] + result["unresolved"]
+        if unclear:
+            raise UsageError(
+                f"{len(unclear)} of the seeds are unclear. Run `citation-grapher resolve` and choose the papers first.",
+                ambiguous=result["ambiguous"], unresolved=result["unresolved"],
+            )
+        seeds += [paper["seed"] for paper in result["papers"]]
+        labels += [paper["title"] for paper in result["papers"]]
+    if not seeds:
+        raise UsageError("No seed papers given")
+    return seeds, labels[0]
+
+
+def cmd_run(args) -> int:
+    settings = online_settings(args)
+    seeds, label = collect_seeds(args, settings)
+    try:
+        payload = RunCreate(
+            seeds=seeds, keyword_expression=args.keywords, min_year=args.year_from, max_year=args.year_to,
+            direction=args.direction, depth=args.level,
+            pause_at=settings.default_pause_at if args.pause_at is None else args.pause_at,
+            max_papers=settings.default_max_papers if args.max_papers is None else args.max_papers,
+        )
+    except ValidationError as exc:
+        raise UsageError("; ".join(
+            item["msg"].removeprefix("Value error, ") if item["type"] == "value_error"
+            else f"{'.'.join(map(str, item['loc']))}: {item['msg']}" for item in exc.errors()
+        )) from exc
+    workspace = Workspace(settings.runs_dir)
+    store = workspace.new_run(label, args.name)
+    with store.exclusive():
+        with store.sessions() as session:
+            runs.create_run(session, store.run_id, payload, settings)
+        workspace.mark_latest(store)
+        note(f"Run {store.run_id} started in {store.run_dir.resolve()}")
+        return execute(args, store, settings)
+
+
+def cmd_resume(args) -> int:
+    def check(_session, run):
+        if run.phase == "awaiting_continue":
+            raise runs.RunStateError("Run is paused at its paper limit. Ask the user, then use `continue` or `stop`.")
+        if run.phase in runs.FINISHED_PHASES:
+            raise runs.RunStateError("Run has already finished")
+    return change_and_execute(args, check)
+
+
+def cmd_continue(args) -> int:
+    return change_and_execute(args, lambda session, run: runs.continue_run(session, run, args.pause_at))
+
+
+def cmd_expand(args) -> int:
+    return change_and_execute(args, lambda session, run: runs.expand_run(session, run, args.level))
+
+
+def cmd_stop(args) -> int:
+    settings = settings_for(args)
+    store = Workspace(settings.runs_dir).open(args.run)
+    with store.sessions() as session:
+        runs.stop_run(session, store.run(session))
+    try:
+        # Nothing is working on the run (it was paused or interrupted), so finish it here.
+        with store.exclusive():
+            return execute(args, store, settings)
+    except RunBusy:
+        payload = {"run": store.run_id, "state": "stopping",
+                   "next": f"citation-grapher status --run {store.run_id}"}
+        emit(args, payload, f"Run {store.run_id} will stop after its current lookup and save its results.")
+        return 0
+
+
+def cmd_status(args) -> int:
+    workspace = Workspace(settings_for(args).runs_dir)
+    if args.all:
+        items = [describe(workspace.open(name)) for name in workspace.names()]
+        emit(args, {"runs": items}, "\n".join(status_text(item) for item in items) or "No saved runs.")
+        return 0
+    status = describe(workspace.open(args.run))
+    emit(args, status, status_text(status))
+    return 0
+
+
+# --- questions ----------------------------------------------------------------------------
+
+
+def open_graph(args) -> dict:
+    return query.load_graph(Workspace(settings_for(args).runs_dir).open(args.run).run_dir)
+
+
+def paper_line(paper: dict) -> str:
+    author = paper["authors"][0] + (" et al." if len(paper["authors"]) > 1 else "") if paper["authors"] else "unknown"
+    mark = " [seed]" if paper["seed"] else " [unchecked]" if paper["status"] == "unchecked" else ""
+    return (f"{paper['title']} ({author}, {paper['year']}){mark} "
+            f"cited {paper['cited_in_graph']}x here, {paper['cited_total'] or 0}x overall\n    {paper['id']}")
+
+
+def cmd_papers(args) -> int:
+    result = query.papers(
+        open_graph(args), text=args.text, keywords=args.keyword or (), year_from=args.year_from,
+        year_to=args.year_to, level=args.level, seed=args.seed, unchecked=args.unchecked,
+        sort=args.sort, limit=args.limit,
+    )
+    emit(args, result, "\n".join([f"{result['total']} papers, {result['shown']} shown",
+                                  *[f"- {paper_line(paper)}" for paper in result["papers"]]]))
+    return 0
+
+
+def cmd_show(args) -> int:
+    paper = query.show(open_graph(args), args.paper, args.limit)
+    lines = [paper_line(paper), f"  Keywords: {', '.join(paper['keywords']) or 'none'}", f"  {paper['url'] or 'No link'}",
+             "", paper["abstract"] or "No abstract."]
+    for title, side in (("Cites", paper["cites"]), ("Cited by", paper["cited_by"])):
+        lines += ["", f"{title} ({side['total']}):", *[f"- {item['title']} ({item['year']})" for item in side["papers"]]]
+    emit(args, paper, "\n".join(lines))
+    return 0
+
+
+def cmd_path(args) -> int:
+    result = query.path(open_graph(args), args.start, args.end)
+    lines = [f"{step['title']} ({step['year']})" + (f"\n  {step['then']}" if "then" in step else "") for step in result["steps"]]
+    emit(args, result, "\n".join(lines) or "These papers are not connected in this graph.")
+    return 0
+
+
+def cmd_render(args) -> int:
+    store = Workspace(settings_for(args).runs_dir).open(args.run)
+    status = describe(store)
+    if status["state"] not in {"completed", "partial"}:
+        raise UsageError(f"Run {store.run_id} is {status['state']}; there is nothing to render yet")
+    render_run(store, status)
+    status = describe(store)
+    emit(args, {"run": store.run_id, "files": status["files"]}, f"Graph: {status['files']['graph.html']}")
+    return 0
+
+
+def cmd_key(args) -> int:
+    if args.forget:
+        key.forget()
+    elif args.none:
+        key.decline()
+    elif args.source:
+        source = key.parse_source(args.source, args.name)
+        settings = settings_for(args)
+        settings.openalex_api_key = SecretStr(key.read_key(source))
+        key.check(settings)  # a key that OpenAlex rejects is not saved
+        key.remember(source)
+    choice = key.saved_choice()
+    if choice.get("source"):
+        status = {"key": "in use", "kept_in": key.describe_source(choice["source"])}
+        text = f"Using the OpenAlex key from {status['kept_in']}"
+    elif choice.get("declined"):
+        status, text = {"key": "none"}, "Working without an OpenAlex key"
+    else:
+        status, text = {"key": "not asked"}, "The user has not been asked for an OpenAlex key yet"
+    settings = settings_for(args)
+    status.update(key.check(key.apply_key(settings)))
+    if status.get("daily_allowance_usd") is not None:
+        text += f"\nAllowance today: ${status['left_today_usd']} of ${status['daily_allowance_usd']} left"
+    emit(args, status, text)
+    return 0
+
+
+def cmd_install(args) -> int:
+    target = install.install(args.platform, args.project)
+    emit(args, {"installed": [str(target)]}, f"Skill installed in {target}\nStart a new agent session to use it.")
+    return 0
+
+
+def cmd_uninstall(args) -> int:
+    target = install.uninstall(args.platform, args.project)
+    emit(args, {"removed": [str(target)] if target else []}, f"Removed {target}" if target else "The skill was not installed.")
+    return 0
+
+
+def cmd_validate(args) -> int:
+    try:
+        expression = parse_expression(args.expression)
+    except KeywordExpressionError as exc:
+        emit(args, {"valid": False, "error": exc.message, "position": exc.position},
+             f"Not valid: {exc}")
+        return BAD_INPUT
+    emit(args, {"valid": True, "expression": expression.source, "terms": expression.terms,
+                "explanation": expression.explain()}, f"Valid: {expression.explain()}")
+    return 0
+
+
+# --- command line --------------------------------------------------------------------------
+
+
+def _limit(value: str) -> int:
+    number = int(value)
+    if number < 0:
+        raise argparse.ArgumentTypeError("must be 0 or more")
+    return number
+
+
+def build_parser() -> argparse.ArgumentParser:
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument("--json", action="store_true", help="print one JSON object")
+    common.add_argument("--out-dir", help="folder that holds the runs (default: ./citation-grapher-out)")
+    one_run = argparse.ArgumentParser(add_help=False)
+    one_run.add_argument("--run", help="run name or folder (default: the latest run)")
+
+    parser = argparse.ArgumentParser(
+        prog="citation-grapher",
+        description="Build a keyword-restricted citation graph from seed papers.",
+        epilog="Exit codes: 0 done, 1 failed or interrupted, 2 bad input, 3 waiting for an answer "
+               "(paused at the paper limit, or unclear papers), "
+               "4 finished but incomplete.",
+    )
+    parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
+    commands = parser.add_subparsers(dest="command", required=True, metavar="command")
+
+    def command(name, function, summary, *parents):
+        sub = commands.add_parser(name, help=summary, description=summary, parents=[common, *parents])
+        sub.set_defaults(function=function)
+        return sub
+
+    sub = command("validate", cmd_validate, "check a keyword filter and explain it")
+    sub.add_argument("expression")
+
+    sub = command("resolve", cmd_resolve, "find the papers behind names, IDs, URLs, lists and PDFs")
+    sub.add_argument("inputs", nargs="+", metavar="INPUT",
+                     help="paper title, DOI, arXiv ID, paper URL, .csv/.tsv/.json/.txt/.md/.bib list, PDF, or folder of PDFs")
+    sub.add_argument("--out", metavar="FILE", help="save the found papers as a seeds file for `run`")
+    sub.add_argument("--append", action="store_true", help="add to the seeds file instead of replacing it")
+
+    sub = command("run", cmd_run, "start a run and work on it until it ends or pauses")
+    sub.add_argument("--seeds", nargs="+", required=True, metavar="SEED",
+                     help="seeds file from `resolve --out`, or anything `resolve` accepts")
+    sub.add_argument("--keywords", required=True, help="keyword filter, e.g. '(unlearning) AND (llm, language model)'")
+    sub.add_argument("--from", dest="year_from", type=int, required=True, metavar="YEAR")
+    sub.add_argument("--to", dest="year_to", type=int, default=date.today().year, metavar="YEAR",
+                     help="default: this year")
+    sub.add_argument("--level", type=int, choices=(1, 2, 3), default=1, help="citation steps from the seeds")
+    sub.add_argument("--direction", choices=("both", "forward", "backward"), default="both",
+                     help="forward = papers that cite the seeds, backward = papers the seeds cite")
+    sub.add_argument("--pause-at", type=_limit, metavar="N",
+                     help="pause and ask at N relevant papers (default 500, 0 = never)")
+    sub.add_argument("--max-papers", type=_limit, metavar="N", help="end at N relevant papers (default 1000)")
+    sub.add_argument("--name", help="folder name for the run")
+
+    sub = command("status", cmd_status, "show where a run stands", one_run)
+    sub.add_argument("--all", action="store_true", help="show every saved run")
+    command("resume", cmd_resume, "carry on with an interrupted run", one_run)
+    sub = command("continue", cmd_continue, "carry on after the pause at the paper limit", one_run)
+    sub.add_argument("--pause-at", type=_limit, metavar="N", help="pause again at N papers (default: do not pause again)")
+    sub = command("expand", cmd_expand, "follow citations one or more levels further", one_run)
+    sub.add_argument("--level", type=int, choices=(2, 3), required=True)
+    command("stop", cmd_stop, "end a run and keep what it found", one_run)
+
+    sub = command("papers", cmd_papers, "list papers of a finished run", one_run)
+    sub.add_argument("--text", help="words in the title, authors or abstract")
+    sub.add_argument("--keyword", action="append", help="only papers with this keyword; repeat to require several")
+    sub.add_argument("--from", dest="year_from", type=int, metavar="YEAR")
+    sub.add_argument("--to", dest="year_to", type=int, metavar="YEAR")
+    sub.add_argument("--level", type=int, choices=(0, 1, 2, 3), help="0 = seeds")
+    sub.add_argument("--seed", metavar="PAPER", help="only papers reached from this seed")
+    sub.add_argument("--unchecked", action=argparse.BooleanOptionalAction, default=None,
+                     help="only, or without, papers that had no usable abstract")
+    sub.add_argument("--sort", choices=sorted(query.SORT_KEYS), default="cited-here")
+    sub.add_argument("--limit", type=_limit, default=20, metavar="N", help="default 20, 0 = all")
+    sub = command("show", cmd_show, "show one paper, its abstract and its citations", one_run)
+    sub.add_argument("paper", help="ID, URL, title or a distinctive part of the title")
+    sub.add_argument("--limit", type=_limit, default=20, metavar="N", help="citations listed per direction, 0 = all")
+    sub = command("path", cmd_path, "show how two papers are connected by citations", one_run)
+    sub.add_argument("start", metavar="PAPER")
+    sub.add_argument("end", metavar="PAPER")
+    command("render", cmd_render, "rebuild graph.html, graph.json and REPORT.md", one_run)
+
+    sub = command("key", cmd_key, "show or set where the optional OpenAlex API key is kept")
+    choice = sub.add_mutually_exclusive_group()
+    choice.add_argument("--from", dest="source", metavar="PLACE",
+                        help="file or environment variable that holds the key; never the key itself")
+    choice.add_argument("--none", action="store_true", help="work without a key, and do not ask again")
+    choice.add_argument("--forget", action="store_true", help="forget the choice, so it is asked again")
+    sub.add_argument("--name", help="name of the key inside a file of NAME=value lines")
+
+    for name, function, summary in (("install", cmd_install, "add the skill to an agent"),
+                                    ("uninstall", cmd_uninstall, "remove the skill from an agent")):
+        sub = command(name, function, summary)
+        sub.add_argument("--platform", choices=sorted(install.PLATFORMS), default="claude")
+        sub.add_argument("--project", action="store_true", help="use this folder's project skills, not the user's")
+    return parser
+
+
+def _terminate(_signum, _frame):
+    raise KeyboardInterrupt
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    try:
+        signal.signal(signal.SIGTERM, _terminate)
+    except ValueError:  # not in the main thread
+        pass
+    try:
+        return args.function(args)
+    except (UsageError, StoreError, query.QueryError, install.InstallError, key.KeyProblem, runs.RunStateError) as exc:
+        if args.json:
+            print(json.dumps({"error": str(exc), **getattr(exc, "details", {})}, ensure_ascii=False, indent=2))
+        note(f"Error: {exc}")
+        return BAD_INPUT
+    except BrokenPipeError:
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

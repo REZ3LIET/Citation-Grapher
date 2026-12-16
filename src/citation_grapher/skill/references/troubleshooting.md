@@ -1,0 +1,26 @@
+# Troubleshooting
+
+**`citation-grapher` is not found.** The skill needs its command-line tool (Python 3.10 or newer). Ask the user before installing. From a copy of the repository:
+
+```
+uv tool install /path/to/Citation-Grapher
+pipx install /path/to/Citation-Grapher
+```
+
+**`provider_daily_budget` or "daily keyless budget exhausted".** OpenAlex gives everyone on the same network address one small free allowance per day: roughly 1,000 citation lookups or 100 title searches. Finished work is saved. Tell the user. They can add a free key (`citation-grapher key --from PLACE`), continue the next day, or use fewer seeds or a lower level. With a key, the allowance is about ten times as large and not shared.
+
+**A problem with the OpenAlex key.** The search does not start if the saved key is missing or rejected. Ask the user for the right place (`citation-grapher key --from PLACE`), or go on without one (`citation-grapher key --none`). `--forget` makes the skill ask again. If the environment variable `CITATION_GRAPHER_OPENALEX_API_KEY` is set, it is used before the saved choice.
+
+**`provider_fallback`.** OpenAlex failed for a paper, and Semantic Scholar was used instead. It returns at most 100 citing papers per lookup, so the result is thinner.
+
+**`application_collection_budget`.** A paper has more citations than one lookup collects (the 300 best-cited citing papers by default). The user can raise this for a new run with the environment variable `CITATION_GRAPHER_MAX_PAGES_PER_QUERY` (100 papers per page, up to 600 papers).
+
+**`insufficient_resolved_seeds`.** No seed could be used. Usually the year range leaves out the seeds; see `seed_problems`.
+
+**"already being processed".** Another process is working on this run. Use `citation-grapher status`, or `citation-grapher stop` to end it. A stop takes effect after the current lookup.
+
+**`interrupted`.** The process ended early. `citation-grapher resume` carries on from the last finished lookup.
+
+**Too many papers.** Narrow the filter (`keywords.md`), shorten the years, or use one direction. **Too few papers:** add variants to each group, widen the years, or expand one level.
+
+**Where files are.** `citation-grapher-out/` in the folder where the command ran. Use `--out-dir` to choose another. Each run has its own folder, which is safe to delete when the run is finished.

@@ -10,6 +10,11 @@
 >   are kept as "unchecked".
 > - GROBID PDF seed identification was removed.
 >
+> - The web application was replaced by an agent skill (`agent_skill` branch). The
+>   server, the UI and the import sections below no longer apply.
+> - Papers are added best-cited first, not least-cited first.
+> - The pause and the maximum number of papers are now set per run.
+>
 > `DOCUMENTATION.md` describes the current behavior.
 
 ## 1. Product objective and delivery target

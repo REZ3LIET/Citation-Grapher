@@ -4,7 +4,220 @@ This file records changes as they are made. Each entry lists what changed, why,
 the tests that were added or changed, and the result of that step's verification
 gate. `DOCUMENTATION.md` describes the resulting behavior at a summary level.
 
-## [Unreleased] — simplify_search
+## [Unreleased] — agent_skill
+
+Goal of this branch: turn Citation Grapher from a web app that a person operates
+into a skill that an agent operates. The user types `/citation-grapher <papers>`,
+the agent asks for keywords, years, level and paper limit, runs the search with a
+command-line tool, and answers questions from the saved graph. One self-contained
+`graph.html` replaces the web UI. The web version is kept on `backup_v1_dec16`.
+
+Every step has the same gate as before: the full suite and the step's new tests
+must pass before the next step starts.
+
+### Step 0 — Baseline (2026-12-16)
+
+| Check | Result |
+|---|---|
+| `pytest` | 85 passed |
+| `npm test` | 20 passed (6 files) |
+| `npm run build` | passed |
+
+### Step 1 — Run logic moved out of the API (2026-12-16)
+
+**Why:** the command-line tool must create and control runs without a server.
+
+**Changed**
+- New `core/runs.py`: `create_run`, `continue_run`, `expand_run`, `stop_run` and
+  `summarize`. Refused changes raise `RunStateError`.
+- `api/routes.py` calls these functions and turns `RunStateError` into HTTP 409.
+
+**Tests:** new `test_runs.py` (15 tests), covering every refused state change.
+
+**Gate:** 100 backend tests passed, with the API tests unchanged.
+
+### Step 2 — Web app removed, package reshaped (2026-12-16)
+
+**Why:** an agent needs a package it can install and call from any folder, not a
+server with a browser UI.
+
+**Removed** (all still on `backup_v1_dec16`)
+- `frontend/`, the FastAPI server (`main.py`, `api/`), Dockerfiles,
+  `docker-compose.yml`, `.env.example`, Alembic and its migrations.
+- Topic search, CSV import and filtered subset ZIPs, which only the web UI used.
+- Untracked leftovers (`frontend/node_modules`, `data/`) stay on disk and are
+  ignored by git. They can be deleted.
+
+**Changed**
+- `backend/app` is now `src/citation_grapher`, and `backend/tests` is `tests`.
+- New `core/store.py`: every run has its own folder and `state.db`. The database
+  carries a format number, and an unknown format is refused.
+- `DiscoveryRunner` receives its settings and database sessions. The global
+  runner, thread pool and startup recovery are gone.
+- A file lock on the run folder replaces the five-minute lease. The lock
+  disappears when its process dies, so an interrupted run can resume at once.
+- The pause and the maximum are saved per run (`pause_at`, default 500, 0 = never;
+  `max_papers`, default 1,000). `continue_run` can set the next pause.
+- The pause is now checked before a paper is added. A run that ends exactly at
+  the limit no longer asks, and a run with more seeds than the limit still pauses.
+- Settings no longer read a `.env` file, because the tool runs inside other
+  projects.
+
+**Fixed**
+- A stop request from another process was only noticed at the end of a level. It
+  is now read before every lookup.
+- A run cut short by its paper maximum during collection was reported as
+  `collection_budget_reached`. It is now `partial_limit_reached`.
+
+**Tests:** `test_api.py`, the subset export test and the CSV re-import check were
+removed with their features. New `test_store.py`, plus seven runner tests for limits
+and stopping.
+
+**Gate:** 103 tests passed.
+
+### Step 3 — Command line for runs (2026-12-16)
+
+**Added**
+- `citation-grapher` command with `validate`, `run`, `status`, `stop`, `resume`,
+  `continue` and `expand`. `--json` prints one object on stdout. Progress goes to
+  stderr.
+- Exit codes: 0 done, 1 failed or interrupted, 2 bad input, 3 waiting for an
+  answer, 4 finished but incomplete.
+- `core/workspace.py` names run folders by date and first seed and remembers the
+  latest run. `core/status.py` describes a run in a short, stable form, including
+  how many papers are waiting at a pause.
+
+**Tests:** new `test_cli.py` (16 tests). Two of them kill a real process
+(SIGKILL, SIGTERM) in the middle of a lookup and resume the run.
+
+**Gate:** 119 tests passed. A clean Python 3.10 install ran from a folder outside
+the repository against the live databases, with `--pause-at 20`: 142 checked, 62
+matched, 9 unchecked, 71 rejected, and an exact pause at 20 papers.
+
+**Found:** the old `build/` folder still held the web version's `app` package and
+would have been installed again. It was deleted.
+
+### Step 4 — Inputs (2026-12-16)
+
+**Added**
+- `citation-grapher resolve` accepts titles, IDs, URLs, CSV/TSV, JSON, TXT/MD,
+  BibTeX, single PDFs and folders of PDFs, in any mix. Every entry is reported as
+  found, unclear (with candidates) or not found (with the reason).
+- `inputs/resolver.py`: one exact title match is accepted. Versions of the same
+  paper (same title and a shared author) are merged. Everything else is returned
+  for the user to choose.
+- `inputs/pdfs.py`: an ID in a PDF counts only if that paper's title is printed on
+  the first two pages, because the ID may belong to a cited paper. PDFs are read
+  locally with `pypdf`.
+- `inputs/lists.py`: list formats. `resolve --out` writes a seeds file for `run`,
+  and `--append` adds the user's choices.
+- `run` refuses to start while a seed is unclear.
+
+**Changed:** the unused topic searches in the providers became title searches.
+
+**Tests:** new `test_inputs.py` (35 tests). A new `conftest.py` makes any test that
+uses the network fail, after one test was found reaching a real database.
+
+**Gate:** 154 tests passed. Live check with a title, an ACL URL, a CSV and a real
+PDF: three papers found, the title and the PDF merged into one paper, and
+"Attention Is All You Need" returned three candidates.
+
+**Found:** OpenAlex now gives keyless users a shared allowance of $0.10 per day per
+network address: about 100 title searches ($0.001) or 1,000 citation lists ($0.0001).
+Large runs can use it up. See `TODO.md`.
+
+### Step 5 — Graph page, report and questions (2026-12-16)
+
+**Added**
+- `render/`: every finished run writes `graph.json`, `graph.html` and `REPORT.md`.
+  The page is one file with Cytoscape 3.34.4 built in. It has layered and
+  connection layouts, filters, dark mode, and a list of the same papers. A content
+  policy blocks all network access.
+- `query.py` with the commands `papers`, `show` and `path`, and `render` to rebuild
+  the files.
+- Incomplete results are explained in plain words, with the largest gap.
+
+**Fixed: papers with more than 100 citations lost their OpenAlex results.** OpenAlex
+now refuses `cursor` paging after the first page without a key (HTTP 401). The whole
+lookup then failed, the first page was thrown away, and Semantic Scholar's 100
+newest papers were used. The run blamed this on the paper having many citations.
+- Citation lists are now read with numbered pages, which need no key.
+- If a later page fails, the earlier pages are kept.
+- A backup source used after a failure is reported as `provider_fallback`.
+
+The same live search (arXiv 2310.10683, level 1) before and after:
+
+| | Before | After |
+|---|---:|---:|
+| Papers checked | 142 | 332 |
+| Papers kept | 72 | 170 |
+| Citations | 100 | 1,678 |
+
+**Tests:** new `test_render.py`, including hostile paper titles, plus tests for
+paging and fallback.
+
+**Gate:** 170 tests passed. Looked at in headless Chromium with the live graph and a
+synthetic 1,000-paper graph, in light, dark and narrow views: no page errors, no
+network requests, and ready in about one second. This led to four fixes: the legend
+covered papers, headings wrapped, the connection layout overlapped, and it froze the
+page without a notice.
+
+### Step 6 — The skill (2026-12-16)
+
+**Added**
+- `skill/SKILL.md` and three reference files (keywords, inputs, troubleshooting).
+  One text serves every agent.
+- `install` and `uninstall` for Claude Code, Codex and generic `.agents` folders, for
+  the user or one project. A skill that this tool did not install is never touched.
+
+**Tests:** new `test_skill.py`. Every command and option in the skill text is checked
+against the real command line.
+
+**Gate:** 190 tests passed. The tool and the skill were installed, and Claude Code
+lists the skill. The documented steps were followed live from an empty folder with a
+title, a CSV and a PDF folder, at level 2: the run was killed and resumed, paused at
+exactly 150 papers with 48 waiting, and was stopped with its results kept.
+
+**Not checked:** typing `/citation-grapher` in a new session, which only a user can
+do, and any agent other than Claude Code.
+
+### Step 7 — Documentation (2026-12-16)
+
+`README.md`, `DOCUMENTATION.md`, `CLAUDE.md` and `TODO.md` were rewritten for the
+skill. The two-page UI plan moved to "human_skill (later)".
+
+**Gate:** 190 tests passed on Python 3.11 and from a clean, non-editable install on
+Python 3.10. No references to the web application are left outside the history files,
+`TODO.md` and the pointers to its branch.
+
+### Step 8 — Best-cited first, and an optional OpenAlex key (2026-12-16)
+
+**Why:** user decisions after the first version. Runs that stop at a limit should
+hold the best-known papers, and users who have a key should be asked where it is.
+
+**Changed**
+- Papers are added best-cited first, then newest first. It was least-cited first.
+  This replaces the original ordering policy in `IMPLEMENTATION_PLAN.md`.
+- OpenAlex citation lists are requested best-cited first. Only the first 300 are
+  collected, so without this the best-cited papers could be missing.
+
+**Added**
+- `citation-grapher key` and `core/key.py`. The skill asks once whether the user has a
+  key and where it is kept. Only the place is saved. The key is checked before it is
+  saved and before each search.
+- The key is sent as a header to OpenAlex only.
+
+**Tests:** new `test_key.py`, which checks that the key never appears in output, URLs,
+saved files or requests to other sites. Ordering and paging tests were updated.
+
+**Gate:** 212 tests passed. Live: a fake key was rejected and not saved, and a run paused
+at 20 papers held the best-cited ones (885 down to 107 citations). With the new order,
+the sample search keeps 167 papers: fewer from 2026 (42, was 75) and more from 2025 and
+2024 (124, was 94).
+
+**Not checked:** a real OpenAlex key, because none was available.
+
+## simplify_search
 
 Goal of this branch:
 - Remove the GROBID PDF-upload feature.

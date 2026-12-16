@@ -1,146 +1,98 @@
 # Citation Grapher
 
-A local-first research literature discovery application. Start with one or more
-known papers—or search by topic and select candidate papers—then traverse their
-citation neighborhoods, annotate the results, and export reproducible datasets.
+A skill that lets an AI agent build and explore citation graphs for you. Give it one or more papers. It follows their citations forward and backward, keeps only the papers that match your keywords, and answers questions from the result.
 
-The application uses public OpenAlex, Semantic Scholar, and arXiv functionality
-and does not require API keys. Semantic Scholar is a bounded fallback when
-OpenAlex has no forward-citation records.
+It works with Claude Code. The same skill file also installs for Codex and other agents that read `SKILL.md` skills, but it has not been tested there yet. It uses free public databases (OpenAlex, arXiv, ACL Anthology, Semantic Scholar) and needs no API key. If you have a free OpenAlex key, it can use that.
 
-## Features
+## Install
 
-- Strict breadth-first citation discovery through one to three hops.
-- Bounded Boolean topic search with a review-and-select step before graph creation;
-  keyless OpenAlex search falls back to arXiv when its shared allowance is unavailable.
-- Bounded retries for provider throttling, Semantic Scholar forward-citation
-  fallback, and forward-first direction scheduling.
-- Deterministic low-citation-count candidate ordering and balanced seed
-  frontiers.
-- Bounded keyless-provider collection with explicit coverage reporting.
-- Restart-safe SQLite checkpoints, an exact pause at 500 papers, and a final
-  1,000-paper hard limit.
-- A Boolean keyword filter on title and abstract, e.g.
-  `(unlearning, attribution) AND ((llm, "large language model") NOT (vlm, mllm))`,
-  applied while papers are collected, so only matching papers are kept, expanded,
-  and counted toward the 500/1,000 limits. Papers without an abstract are kept as
-  "unchecked".
-- Linked citation graph and newest-first Discovered Papers list.
-- Typed Boolean topic filters with `AND`, `OR`, and parentheses, including
-  filtered-subset ZIP exports with referentially consistent CSV and GraphML.
-- Non-destructive filters and offline reconstruction from canonical CSV files.
-- CSV, JSON metadata, and GraphML exports.
+You need Python 3.10 or newer, and [uv](https://docs.astral.sh/uv/) or pipx.
+
+```bash
+git clone <this repository>
+uv tool install ./Citation-Grapher      # or: pipx install ./Citation-Grapher
+citation-grapher install                # adds the skill to Claude Code
+```
+
+Use `citation-grapher install --platform codex` or `--platform agents` for other agents, and `--project` to install for one project only. `citation-grapher uninstall` removes the skill.
+
+## Use
+
+Start a new Claude Code session and type one of these:
+
+```
+/citation-grapher "Large Language Model Unlearning"
+/citation-grapher https://arxiv.org/abs/2310.10683
+/citation-grapher papers.csv
+```
+
+Lists can be CSV, TSV, JSON, text, Markdown, BibTeX, a PDF, or a folder of PDFs. PDFs are read on your computer and never uploaded.
+
+The first time, the agent asks whether you have an OpenAlex API key. If you do, tell it which file or environment variable holds the key. Do not paste the key into the chat. The tool remembers the place, not the key.
+
+The agent then:
+
+1. finds the papers, and asks when a title is unclear;
+2. asks for **keywords**, **years**, **level** (how many citation steps to follow) and a **paper limit**;
+3. runs the search, and pauses at your limit to ask before it goes on;
+4. summarizes the result, says what is missing, and answers your questions.
+
+A keyword filter looks like this. Commas mean "any of":
+
+```
+(unlearning, attribution) AND ((llm, large language model) NOT (vlm, mllm))
+```
+
+## What you get
+
+Each run has its own folder in `citation-grapher-out/`:
+
+| File | Content |
+|---|---|
+| `graph.html` | Interactive graph. Opens in any browser, without a connection |
+| `REPORT.md` | Summary, most-cited papers, and what is missing |
+| `graph.json` | The complete result, used for follow-up questions |
+| `papers.csv`, `citations.csv`, `graph.graphml` | For spreadsheets, Gephi and other tools |
+| `run_metadata.json` | Settings, coverage and every rejected paper |
 
 ## How it works
 
 ```mermaid
 flowchart LR
-    subgraph IN["1 · Input"]
-        direction TB
-        I1["Seed papers<br/>DOI · OpenAlex · arXiv · URL"]
-        I2["Topic search<br/>review & select seeds"]
-        I4["Keyword filter,<br/>year range, direction, depth"]
-    end
-
-    subgraph FIND["2 · Find"]
-        direction TB
-        F1["Resolve seeds<br/>canonical IDs"]
-        F2["Collect frontier<br/>forward first, then backward<br/>OpenAlex · arXiv · ACL · Semantic Scholar"]
-        F3["Year filter<br/>+ keyword filter"]
-        F1 --> F2 --> F3
-    end
-
-    subgraph GRAPH["3 · Graph"]
-        direction TB
-        G1["Schedule candidates<br/>low citation count first,<br/>round-robin across seeds"]
-        G2["Store papers & citing → cited edges<br/>checkpoint each level"]
-        G3["Complete internal edges<br/>tag matched keywords"]
-        G1 --> G2 --> G3
-    end
-
-    subgraph FILTER["4 · Filtering"]
-        direction TB
-        L1["Search, years, role,<br/>citations, distance"]
-        L2["Topic logic AND / OR<br/>+ topic chips"]
-    end
-
-    subgraph RENDER["5 · Render"]
-        direction TB
-        R1["Citation-layer graph<br/>highlight or hide matches"]
-        R2["Paper list & details"]
-        R3["Exports<br/>CSV · JSON · GraphML · subset ZIP"]
-    end
-
-    IN --> FIND --> GRAPH --> FILTER --> RENDER
-    G2 -. "next level (up to 3)<br/>pause at 500 · stop at 1,000" .-> F2
-    I5["CSV import"] -. "skips discovery" .-> FILTER
+    A["Papers<br/>title · URL · list · PDFs"] --> B["resolve<br/>ask when unclear"]
+    B --> C["Four questions<br/>keywords · years · level · limit"]
+    C --> D["run<br/>follow citations,<br/>keep matching papers"]
+    D -- "limit reached" --> E["Ask: continue or stop?"]
+    E --> D
+    D --> F["graph.html · REPORT.md · graph.json"]
+    F --> G["papers · show · path<br/>answer questions"]
+    D -. "expand: next level" .-> D
 ```
 
-Discovery runs on the backend and is checkpointed in SQLite, so an interrupted
-run resumes where it stopped. Filtering and rendering run in the browser and
-never change the stored graph.
+## Use it without an agent
 
-## Local development
-
-Requirements: Python 3.10+ and Node 20+.
+Every step is a normal command:
 
 ```bash
-python3 -m venv .venv
-source .venv/bin/activate
-pip install -e '.[dev]'
-alembic upgrade head
-
-cd frontend
-npm install
-npm run dev
+citation-grapher resolve "Large Language Model Unlearning" --out seeds.json
+citation-grapher run --seeds seeds.json --keywords "unlearning AND (llm, language model)" --from 2020 --level 1
+citation-grapher papers --sort cited-here --limit 10
 ```
 
-In another terminal:
+Run `citation-grapher --help` for the rest.
+
+## Limits
+
+- OpenAlex gives everyone on the same network address one small free allowance per day: roughly 1,000 citation lookups or 100 title searches. Large runs can use it up. Finished work is kept. A free key has about ten times as much, and you do not share it.
+- For a paper with many citations, only the 300 best-cited citing papers are collected. The report says when this happens.
+- Keywords are compared with titles and abstracts, not the full text.
+- No citation database is complete.
+
+## Develop
 
 ```bash
-source .venv/bin/activate
-uvicorn app.main:app --app-dir backend --reload
+uv venv && uv pip install -e '.[dev]'
+.venv/bin/python -m pytest
 ```
 
-Open `http://localhost:5173`. The API and interactive documentation are at
-`http://localhost:8000` and `http://localhost:8000/docs`.
-
-## Docker Compose
-
-```bash
-docker compose up --build
-```
-
-The application is available at `http://localhost:5173`.
-
-Run data is held in the `citation-data` volume. Discovery resumes from the last
-committed checkpoint after restarting the backend container.
-
-## Hosting
-
-The frontend is static and can be hosted anywhere (Vercel, GitHub Pages,
-Firebase Hosting). The backend runs discovery in a background thread and keeps
-state in SQLite, so it needs one long-lived container with a persistent disk,
-such as a Google Compute Engine VM running Docker Compose. Serverless hosts such
-as Vercel do not fit. See
-[Deployment notes](DOCUMENTATION.md#20-deployment-notes).
-
-## Verification
-
-```bash
-pytest
-cd frontend && npm test && npm run build
-```
-
-## Coverage semantics
-
-A run can be complete relative to the data exposed during its attempted
-traversal, but the application never claims complete coverage of scholarly
-literature. Provider errors, blocked pagination, and application collection
-budgets are recorded in `run_metadata.json` and shown in the interface.
-
-## Project documents
-
-- [Comprehensive documentation](DOCUMENTATION.md)
-- [Implementation plan](IMPLEMENTATION_PLAN.md)
-- [Deferred work](TODO.md)
+See `DOCUMENTATION.md` for behavior, `CHANGELOG.md` for history and `TODO.md` for plans. The earlier web application is on the branch `backup_v1_dec16`.

@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:">
+<title>@@TITLE@@</title>
+<style>@@STYLE@@</style>
+</head>
+<body>
+<header>
+  <div class="heading"><h1 id="heading"></h1><p id="summary"></p></div>
+  <p id="partial" hidden></p>
+  <form id="filters" role="search">
+    <input id="search" type="search" placeholder="Search title, author or abstract" aria-label="Search papers">
+    <label>Years <input id="from" type="number" aria-label="From year"> to <input id="to" type="number" aria-label="To year"></label>
+    <label id="unchecked-label"><input id="unchecked" type="checkbox" checked> Show unchecked</label>
+    <label>Layout <select id="layout"><option value="layers">Citation layers</option><option value="force">Connections</option></select></label>
+    <button type="button" id="fit">Fit</button>
+    <button type="button" id="reset">Reset</button>
+  </form>
+  <div id="chips" role="group" aria-label="Filter by keyword"></div>
+</header>
+<main>
+  <div class="stage">
+    <div id="graph" role="img" aria-label="Citation graph. The same papers are listed beside it."></div>
+    <div class="legend" aria-hidden="true">
+      <span><i class="seed"></i>Seed</span><span><i class="matched"></i>Matches keywords</span>
+      <span id="legend-unchecked"><i class="unchecked"></i>Unchecked (no abstract)</span>
+      <span>Larger = cited more within this graph. Arrows point to the cited paper.</span>
+    </div>
+    <div id="tip" hidden></div>
+    <div id="busy" role="status" hidden>Arranging papers…</div>
+  </div>
+  <aside id="panel" aria-live="polite"></aside>
+</main>
+<script type="application/json" id="data">@@DATA@@</script>
+<script>@@CYTOSCAPE@@</script>
+<script>@@SCRIPT@@</script>
+</body>
+</html>

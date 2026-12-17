@@ -68,7 +68,7 @@ def arxiv_work(paper: dict, resolution_method: str | None = None) -> Work:
         canonical_id=f"doi:{doi}", openalex_id=None, doi=doi, arxiv_id=paper["arxiv_id"],
         title=paper["title"] or "Untitled", authors=paper["authors"], year=paper["year"], venue="arXiv",
         abstract=paper["abstract"] or None, url=paper["url"], citation_count=None,
-        raw={"provider": "arxiv"}, resolution_method=resolution_method,
+        raw={"provider": "arxiv", "publication": {"kind": "preprint", "venue": None}}, resolution_method=resolution_method,
     )
 
 

@@ -14,6 +14,7 @@ from ..providers.openalex import ACL_RE, ARXIV_RE, DOI_RE, OPENALEX_RE, normaliz
 
 
 FILE_NAME = "known.json"
+SHOWN = 20  # entries named in the output of a command
 BEGINNING = 3000  # characters of a PDF's first page that are kept: enough for the title and the authors
 AUTHOR_AFTER_TITLE = 15  # letters that may stand between a title and its first author, such as a footnote mark
 
@@ -32,7 +33,7 @@ def paper_keys(value: str | None) -> set[str]:
         keys.add(f"doi:{doi}")
         if arxiv := re.fullmatch(r"10\.48550/arxiv\.(.+?)(?:v\d+)?", doi):
             keys.add(f"arxiv:{arxiv.group(1)}")
-        if acl := re.fullmatch(r"10\.18653/v1/(.+)", doi):
+        if acl := re.fullmatch(r"10\.18653/(?:v1/)?(.+)", doi):
             keys.add(f"acl:{acl.group(1)}")
     elif match := ACL_RE.search(text) or re.fullmatch(r"acl:(\S+)", text, re.I):
         keys.add("acl:" + re.sub(r"\.pdf$", "", match.group(1).lower()))
@@ -130,6 +131,30 @@ def _match_pdf(entry: dict, by_key: dict, by_title: dict, papers: list[tuple[str
     if likely := [paper for paper in with_id(entry["ids"]) if on_page(paper)]:
         return [], f"it is or cites \"{likely[0]['title']}\""
     return [], None
+
+
+def why_missing(account: dict | None, left_out: list[dict]) -> None:
+    """Say for the entries that are not in the graph whether the search found them and left them out."""
+    if account is None:
+        return
+    reasons = {}
+    for item in left_out:
+        for key in {normalized_text(item["title"] or ""), *paper_keys(item["id"])} - {""}:
+            reasons.setdefault(key, item["reason"])
+    account["missing_why"] = [{"entry": entry, "left_out_because": next(
+        (reasons[key] for key in (normalized_text(entry), *sorted(paper_keys(entry))) if key in reasons), None)}
+        for entry in account["not_in_graph"]]
+
+
+def short_account(account: dict | None, run_dir: Path) -> dict | None:
+    """For command output: a list of hundreds of titles helps nobody there."""
+    if account is None:
+        return None
+    return {**{key: value for key, value in account.items() if key not in {"not_in_graph", "missing_why", "unclear"}},
+            "not_in_graph": len(account["not_in_graph"]),
+            "found_but_left_out": sum(item["left_out_because"] is not None for item in account["missing_why"]),
+            "not_in_graph_file": str((run_dir / "not_in_graph.csv").resolve()) if account["not_in_graph"] else None,
+            "unclear": account["unclear"][:SHOWN], "unclear_total": len(account["unclear"])}
 
 
 def mark(papers: list[dict], entries: list[dict] | None) -> dict | None:

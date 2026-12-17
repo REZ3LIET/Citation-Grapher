@@ -22,6 +22,16 @@ A filter is checked against each paper's **title and abstract**. Papers that do 
 - One group gives a broad graph, two a focused one. More than three usually drops relevant papers.
 - Use `NOT` sparingly. It also drops papers that only mention the word in passing.
 
+## Testing a filter
+
+```
+citation-grapher validate "(unlearning) AND (llm, language model)" --papers seeds.json my-list.csv
+```
+
+This shows how many of these papers pass, which fail, and what each keyword group stops. Groups that stop many papers on their own (`stops_alone`) are too narrow. A seeds file that `resolve` wrote needs no requests. In a list, a title without an ID costs one search.
+
+After a search, `citation-grapher papers --rejected` shows first the papers that lack only one group. With `--abstracts`, it shows the words that their authors used instead.
+
 ## Papers without an abstract
 
-A paper with no abstract, or with fewer than 20 words, cannot be checked. It is kept and marked `unchecked`. Seeds are always kept. Leave unchecked papers out of a list with `citation-grapher papers --no-unchecked`.
+A paper with no abstract, or with fewer than 20 words, is looked up in arXiv and Semantic Scholar. If there is still none, it is kept only if its title alone matches. Otherwise it goes to a separate list (`citation-grapher papers --unchecked`, `unchecked.csv`): not in the graph, not counted, and not followed. `run --include-unchecked` keeps such papers in the graph and follows them. Seeds are always kept.

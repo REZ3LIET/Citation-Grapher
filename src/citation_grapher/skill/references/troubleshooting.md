@@ -17,6 +17,14 @@ pipx install /path/to/Citation-Grapher
 
 **New papers are missing.** Answers are reused for 24 hours. `--fresh` on `resolve` or `run` asks the databases again. `citation-grapher cache --clear` removes the saved answers.
 
+**`abstracts_not_looked_up`.** A database did not answer when the tool asked for missing abstracts. These papers are in `unchecked.csv`. Run the same search again later.
+
+**A website blocks programs.** The tool cannot read that page. Ask the user for the paper's title or DOI.
+
+**`seeds_without_citing_papers`.** No database lists a paper that cites this seed. This is common for new papers, and for papers whose citations were not processed. Look for follow-up work elsewhere, or add related seeds.
+
+**No run found.** The message names the folder that was searched. Change to the folder where the search ran, or add `--out-dir`.
+
 **`application_collection_budget`.** A paper has more citations than one lookup collects (the 300 best-cited citing papers by default). The user can raise this for a new run with the environment variable `CITATION_GRAPHER_MAX_PAGES_PER_QUERY` (100 papers per page, up to 600 papers).
 
 **`level_paper_capacity`.** The run reached its maximum number of papers and stopped looking up citations to save time. The text says how many seeds were not completely looked up. Start a new run with a higher `--max-papers`, a narrower filter or fewer seeds. Answers of the same day are reused, so this is quick.
@@ -27,7 +35,7 @@ pipx install /path/to/Citation-Grapher
 
 **`interrupted`.** The process ended early. `citation-grapher resume` carries on from the last finished lookup.
 
-**"written by another version of citation-grapher".** The run is from an older version. `citation-grapher render --run NAME` rebuilds its files without requests. Rejected papers of old runs have no titles, and duplicates stay separate. If the report warns about citations in the wrong direction, run the search again.
+**"written by another version of citation-grapher".** The run is from an older version. `citation-grapher render --run NAME` rebuilds its files without requests. Old runs keep their unchecked papers in the graph, do not say why papers were rejected, and know publications less well. Run the search again to change that. If the report warns about citations in the wrong direction, run the search again.
 
 **Too many papers.** Narrow the filter (`keywords.md`), shorten the years, or use one direction. **Too few papers:** look at `citation-grapher papers --rejected` for missing words, add variants to each group, widen the years, or expand one level.
 

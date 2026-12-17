@@ -59,7 +59,7 @@ That's all. Searching needs no API key and no extra account.
 /citation-grapher my-pdfs/
 ```
 
-Links and IDs can come from arXiv, DOI, OpenAlex or ACL Anthology. Lists can be CSV, TSV, JSON, text, Markdown or BibTeX. If a title fits more than one paper, the agent shows you the choices.
+Links and IDs can come from arXiv, DOI, OpenAlex or ACL Anthology, and many other paper pages work, too. If a site blocks programs, the agent asks you for the title or DOI. Lists can be CSV, TSV, JSON, text, Markdown or BibTeX. If a title fits more than one paper, the agent shows you the choices.
 
 ### 2. Answer four questions
 
@@ -70,6 +70,8 @@ Links and IDs can come from arXiv, DOI, OpenAlex or ACL Anthology. Lists can be 
 | **Level** | How many citation steps to follow, from 1 to 3 | 1. You can go deeper later |
 | **Paper limit** | When to pause and ask you before going on | 500 |
 
+Before it searches, the agent tests your keywords on your starting papers, and on your own reading list if you have one. If papers you care about don't pass, you see which part of the filter stops them.
+
 ### 3. Explore
 
 The agent runs the search, summarizes what it found and what is missing, and gives you the graph. Then keep asking:
@@ -79,7 +81,8 @@ The agent runs the search, summarizes what it found and what is missing, and giv
 > - Which of these papers discuss privacy?
 > - How is *Offset Unlearning* connected to *Who's Harry Potter?*
 > - Which of these are not in `my-library.bib` or my PDF folder yet?
-> - Which papers did my keywords leave out, and should I change them?
+> - Which papers did my keywords leave out, and why?
+> - Show only papers that have been published, without preprints.
 > - Make a grid of privacy and copyright against benchmarks and attacks.
 > - Do the papers on attacks and the papers on vision cite each other?
 > - Is the search still finding new papers, or is it levelling off?
@@ -104,7 +107,7 @@ Shortened and reworded, with the numbers from the graph pictured above.
 > 2. *Rethinking machine unlearning for large language models* (2025), 150
 > 3. *The WMDP Benchmark* (2024), 147
 >
-> Two things to know: at least 688 papers cite yours, and I collected 517 of them. Also, 9 papers have no usable abstract, so they are kept but marked as unchecked.
+> Two things to know: at least 688 papers cite yours, and I collected 517 of them. Also, 9 papers have no usable abstract, so they couldn't be checked against your keywords.
 >
 > **You:** Make a grid of privacy and copyright against benchmarks and attacks.
 >
@@ -162,7 +165,8 @@ Each search has its own folder inside `citation-grapher-out/`:
 | `graph.html` | Explore the graph in any browser, even offline |
 | `REPORT.md` | Read the summary, the top papers and what is missing |
 | `papers.csv`, `citations.csv` | Sort and filter in a spreadsheet, with year and citation counts in the first columns |
-| `rejected.csv` | Review the papers that your keywords or years left out |
+| `rejected.csv` | Review the papers that your keywords or years left out, and which keywords each one lacks |
+| `unchecked.csv` | Look through papers that have no abstract, so your keywords couldn't be checked |
 | `coverage.csv` | See how many of each paper's known citations were collected |
 | `graph.graphml` | Continue in Gephi or another network tool |
 | `graph.json` | Let the agent answer more questions later |
@@ -173,10 +177,12 @@ Each search has its own folder inside `citation-grapher-out/`:
 | 👍 Pros | 👎 Cons |
 |---|---|
 | Searches are free and need no API key or extra account | Without a key, everyone on your network shares a small daily allowance |
-| Your keywords decide what stays, and you can review every paper they left out | Keywords are matched with titles and abstracts, not the full text, so a narrow filter can miss relevant papers |
+| Tests your keywords before the search, and shows why each paper was left out | Keywords are matched with titles and abstracts, not the full text, so a narrow filter can miss relevant papers |
 | Follows citations in both directions, up to 3 steps | Collects at most 600 citing papers for each starting paper, and 300 for papers at deeper levels |
 | Asks two databases who cites your starting papers, and shows where they differ | The second one is slow at times, so a search with many starting papers takes longer |
 | Repeating a search with other keywords on the same day takes seconds and almost no allowance | Answers are up to a day old, unless you ask for a fresh search |
+| Looks for missing abstracts in two more places | Papers that still have none are only listed, not followed, unless you ask |
+| Marks preprints and can hide them | A preprint may have been published without the databases knowing it |
 | Asks when a title is unclear instead of guessing | Needs an AI agent and Python, and has been tested only with Claude Code |
 | Shows how much of each starting paper's citations was collected | No citation database is complete, so a missing link doesn't prove that there is none |
 | Tells you if the search still finds many new papers, and which of your categories rarely cite each other | Both are hints from the papers collected here. Judging what they mean is up to you |

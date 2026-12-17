@@ -9,7 +9,7 @@ from filelock import FileLock, Timeout
 from sqlalchemy import create_engine, event, text
 from sqlalchemy.orm import Session, sessionmaker
 
-from ..models import Base, RunRecord
+from ..models import Base, RejectedAbstract, RunRecord
 
 
 SCHEMA_VERSION = 1
@@ -51,7 +51,9 @@ class RunStore:
             if version == 0 and create:
                 Base.metadata.create_all(connection)
                 connection.execute(text(f"PRAGMA user_version={SCHEMA_VERSION}"))
-            elif version != SCHEMA_VERSION:
+            elif version == SCHEMA_VERSION:
+                RejectedAbstract.__table__.create(connection, checkfirst=True)  # runs made before it existed
+            else:
                 raise StoreError(
                     f"{path} uses format {version}; this version of citation-grapher reads format {SCHEMA_VERSION}"
                 )

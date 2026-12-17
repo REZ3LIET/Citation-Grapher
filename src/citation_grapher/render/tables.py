@@ -35,23 +35,32 @@ def _databases(value: dict | None) -> list:
 
 
 def write_tables(run_dir: Path, graph: dict) -> None:
+    missing = (graph["your_list"] or {}).get("missing_why")
+    if missing:
+        _write(run_dir / "not_in_graph.csv", ["your_paper", "found_but_left_out_because"],
+               [[item["entry"], item["left_out_because"]] for item in missing])
+    else:
+        (run_dir / "not_in_graph.csv").unlink(missing_ok=True)
     _write(run_dir / "papers.csv", [
         "title", "authors", "year", "citations_total", "citations_in_graph", "seed_links", "you_have_it", "is_seed", "level",
-        "status", "keywords", "title_keywords", "title_matches_filter", "venue", "doi", "url", "paper_id",
+        "status", "keywords", "title_keywords", "title_matches_filter", "publication", "published_in", "venue", "doi", "url", "paper_id",
         "other_versions", "cites_in_graph", "directions", "reached_from_seeds", "abstract",
     ], [[
         paper["title"], paper["authors"], paper["year"], paper["cited_total"], paper["cited_in_graph"],
         paper["seed_links"], paper["known"], paper["seed"], paper["level"], paper["status"], paper["keywords"],
-        paper["title_keywords"], paper["title_matches"], paper["venue"], paper["doi"], paper["url"], paper["id"],
+        paper["title_keywords"], paper["title_matches"], paper["publication"], paper["published_in"], paper["venue"], paper["doi"], paper["url"], paper["id"],
         [version["canonical_id"] for version in paper["versions"]], paper["cites_in_graph"], paper["directions"],
         paper["from_seeds"], paper["abstract"],
     ] for paper in ranked(graph["papers"])])
-    _write(run_dir / "rejected.csv", [
-        "title", "authors", "year", "citations_total", "seed_links", "links", "reason", "level", "url", "paper_id",
-    ], [[
-        item["title"], item["authors"], item["year"], item["cited_total"], item["seed_links"], item["links"],
-        item["reason"], item["level"], item["url"], item["id"],
-    ] for item in graph["rejected"]])
+    for name in ("unchecked", "rejected"):
+        _write(run_dir / f"{name}.csv", [
+            "title", "authors", "year", "citations_total", "seed_links", "links", "reason", "missing_keyword_groups", "level",
+            "url", "paper_id",
+        ], [[
+            item["title"], item["authors"], item["year"], item["cited_total"], item["seed_links"], item["links"],
+            item["reason"], [graph["filter_groups"][number] for number in item["missing"] or ()], item["level"], item["url"],
+            item["id"],
+        ] for item in graph[name]])
     _write(run_dir / "coverage.csv", [
         "title", "paper_id", "is_seed", "level", "citing_papers_collected", "citing_papers_known", "citing_papers_note",
         "references_collected", "references_known", "references_note",

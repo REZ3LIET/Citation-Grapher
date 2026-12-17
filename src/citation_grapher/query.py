@@ -15,6 +15,11 @@ from .render.graph_json import FORMAT, KIND
 from .topics import KeywordExpressionError, parse_expression
 
 
+def load_rejected_abstracts(run_dir: Path) -> dict[str, str]:
+    path = run_dir / "rejected_abstracts.json"
+    return json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+
+
 class QueryError(Exception):
     def __init__(self, message: str, **details):
         super().__init__(message)
@@ -35,7 +40,8 @@ def load_graph(run_dir: Path) -> dict:
 def card(paper: dict) -> dict:
     return {key: paper[key] for key in (
         "id", "title", "authors", "year", "venue", "url", "seed", "level", "status", "keywords",
-        "cited_in_graph", "cites_in_graph", "cited_total", "seed_links", "title_keywords", "title_matches", "known")} | {"authors": paper["authors"][:4]}
+        "cited_in_graph", "cites_in_graph", "cited_total", "seed_links", "title_keywords", "title_matches", "known",
+        "publication", "published_in")} | {"authors": paper["authors"][:4]}
 
 
 def find(graph: dict, text: str) -> dict:
@@ -64,7 +70,7 @@ def find(graph: dict, text: str) -> dict:
 
 
 def papers(graph: dict, *, text=None, keywords=(), year_from=None, year_to=None, level=None,
-           seed=None, unchecked=None, new=False, sort=DEFAULT_SORT, limit=20) -> dict:
+           seed=None, unchecked=None, new=False, preprints=True, sort=DEFAULT_SORT, limit=20) -> dict:
     if new and graph["your_list"] is None:
         raise QueryError("No list of your papers is saved for this run. Add one with `citation-grapher known LIST`.")
     known = {keyword.casefold() for paper in graph["papers"] for keyword in paper["keywords"]}
@@ -81,6 +87,7 @@ def papers(graph: dict, *, text=None, keywords=(), year_from=None, year_to=None,
                 or (year_to is not None and (paper["year"] or 9999) > year_to)
                 or (level is not None and paper["level"] != level)
                 or (new and (paper["seed"] or paper["known"]))
+                or (not preprints and paper["publication"] == "preprint")
                 or (seed_id and seed_id not in paper["from_seeds"])
                 or (unchecked is not None and (paper["status"] == "unchecked") != unchecked)
                 or (wanted and wanted not in normalized_text(
@@ -92,17 +99,40 @@ def papers(graph: dict, *, text=None, keywords=(), year_from=None, year_to=None,
     return {"total": len(chosen), "shown": len(shown), "papers": [card(paper) for paper in shown]}
 
 
-def rejected(graph: dict, *, text=None, year_from=None, year_to=None, limit=20) -> dict:
-    """Papers that the keywords left out, the ones with most links to the seeds first."""
+def _left_out_card(graph: dict, item: dict) -> dict:
+    missing = item["missing"]
+    return {key: value for key, value in item.items() if key != "missing"} | {
+        "missing_groups": None if missing is None else [graph["filter_groups"][number] for number in missing]}
+
+
+def left_out(graph: dict, which: str = "rejected", *, text=None, year_from=None, year_to=None, limit=20,
+             abstracts: dict[str, str] | None = None) -> dict:
+    """Papers that the keywords left out, or that could not be checked: most links to the seeds first."""
     wanted = normalized_text(text) if text else None
-    by_keywords = [item for item in graph["rejected"] if item["reason"] == "keywords"]
-    chosen = [item for item in by_keywords
+    listed = [item for item in graph[which] if item["reason"] in {"keywords", "no abstract"}]
+    chosen = [item for item in listed
               if (year_from is None or (item["year"] or 0) >= year_from)
               and (year_to is None or (item["year"] or 9999) <= year_to)
               and (not wanted or wanted in normalized_text(f"{item['title'] or ''} {' '.join(item['authors'])}"))]
     return {"total": len(chosen), "shown": min(len(chosen), limit or len(chosen)),
-            "left_out_by_year": len(graph["rejected"]) - len(by_keywords),
-            "papers": chosen[:limit] if limit else chosen}
+            **({"left_out_by_year": len(graph["rejected"]) - len(listed)} if which == "rejected" else {}),
+            "papers": [_left_out_card(graph, item) | ({"abstract": abstracts.get(item["id"])} if abstracts is not None else {})
+                       for item in (chosen[:limit] if limit else chosen)]}
+
+
+def show_left_out(graph: dict, text: str, abstracts: dict[str, str]) -> dict | None:
+    """A paper that is not in the graph, but was found and left out."""
+    items = [{**item, "versions": [], "doi": item["id"].removeprefix("doi:") if item["id"].startswith("doi:") else None,
+              "openalex_id": item["id"].removeprefix("openalex:") if item["id"].startswith("openalex:") else None, "arxiv_id": None}
+             for item in [*graph["rejected"], *graph["unchecked"]] if item["title"]]
+    try:
+        identifier = find({"papers": items}, text)["id"]
+    except QueryError as exc:
+        if exc.details:
+            raise
+        return None
+    item = next(item for item in [*graph["rejected"], *graph["unchecked"]] if item["id"] == identifier)
+    return {"in_graph": False, **_left_out_card(graph, item), "abstract": abstracts.get(identifier)}
 
 
 def _categories(texts: list[str], kind: str) -> list[tuple[str, object]]:

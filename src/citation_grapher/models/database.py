@@ -62,6 +62,15 @@ class PaperRecord(Base):
     raw_json: Mapped[str] = mapped_column(Text, default="{}")
 
 
+class RejectedAbstract(Base):
+    """The abstract of a paper that the keywords left out, so that people can check the decision."""
+
+    __tablename__ = "rejected_abstracts"
+
+    canonical_id: Mapped[str] = mapped_column(String(300), primary_key=True)
+    abstract: Mapped[str] = mapped_column(Text)
+
+
 class CitationRecord(Base):
     __tablename__ = "citations"
     __table_args__ = (UniqueConstraint("run_id", "citing_paper_id", "cited_paper_id"),)

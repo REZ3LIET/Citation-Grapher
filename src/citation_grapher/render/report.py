@@ -45,6 +45,8 @@ def _searched(rows: list[dict], seeds: int) -> list[str]:
     def side(value, at_least=""):
         if value is None:
             return "not searched"
+        if value["note"] == "none known":
+            return value["note"]
         text = f"{value['collected']:,} of {at_least}{_number(value['known'])}"
         if value["known"]:
             text += f" ({value['collected'] * 100 // value['known']}%)"
@@ -108,20 +110,50 @@ def _one_source_sample(single: list[tuple]) -> list[tuple]:
     return chosen + first[:15 - len(chosen)]
 
 
-def _left_out(rejected: list[dict], seeds: int) -> list[str]:
+def _left_out(graph: dict, seeds: int) -> list[str]:
+    rejected, groups = graph["rejected"], graph["filter_groups"]
     papers = [item for item in rejected if item["reason"] == "keywords"]
     if not papers:
         return []
     named = [item for item in papers if item["title"]][:15]
+    several = len(groups) > 1 and any(item["missing"] for item in papers)
     lines = ["", "## Papers your keywords left out", "",
-             f"{count(len(papers), 'paper')} did not match. Those with the most links to the starting papers come first. "
-             "If some belong to your topic, their titles show which words are missing from the filter.", ""]
+             f"{count(len(papers), 'paper')} did not match. "
+             + ("Those that lack only one group of your filter come first, then those with the most links to the starting papers. "
+                if several else "Those with the most links to the starting papers come first. ")
+             + "If some belong to your topic, words are missing from the filter.", ""]
+    if several:
+        alone = Counter(item["missing"][0] for item in papers if item["missing"] and len(item["missing"]) == 1)
+        lines += ["How many papers one group alone kept out:", "",
+                  *[f"- {md(label)}: {alone[number]}" for number, label in enumerate(groups)], ""]
     if not named:
         return [*lines, "This older run saved only their IDs. Run the search again to see their titles."]
-    lines += ["| Paper | Year | Cited overall | Starting papers linked |", "|---|---|---|---|",
+    lacks = lambda item: " and ".join(md(groups[number]) for number in item["missing"] or ())
+    lines += ["| Paper | Year | Cited overall | Starting papers linked |" + (" Lacks |" if several else ""),
+              "|---|---|---|---|" + ("---|" if several else ""),
               *[f"| {md(item['title'])} | **{item['year']}** | **{_number(item['cited_total'])}** | {item['seed_links']} of {seeds} |"
-                for item in named]]
-    return [*lines, "", "All of them are in `rejected.csv`."]
+                + (f" {lacks(item)} |" if several else "") for item in named],
+              "", "All of them are in `rejected.csv`. `papers --rejected --abstracts` shows their abstracts."]
+    if graph["suggested_words"]:
+        lines += ["", "**Words your filter may be missing.** They are common in papers that one group alone kept out, and rare in the "
+                  "other rejected papers. Check them before you use them: many will not fit your topic.", ""]
+        for entry in graph["suggested_words"]:
+            named = lambda rows: ", ".join(f"{md(item['word'])} ({item['papers']})" for item in rows)
+            lines.append(f"- For the group {md(entry['group'])}, from {entry['near_misses']} papers: {named(entry['words'])}."
+                         + (f" From your other groups they use {named(entry['words_of_other_groups'])}." if entry["words_of_other_groups"] else ""))
+    return lines
+
+
+def _unchecked(papers: list[dict], seeds: int) -> list[str]:
+    linked = [item for item in papers if item["seed_links"]][:10]
+    if not linked:
+        return []
+    return ["", "## Papers that could not be checked", "",
+            "No abstract was found for them, and the title alone does not match. These have the most links to the starting papers:", "",
+            "| Paper | Year | Cited overall | Starting papers linked |", "|---|---|---|---|",
+            *[f"| {md(item['title'])} | **{item['year']}** | **{_number(item['cited_total'])}** | {item['seed_links']} of {seeds} |"
+              for item in linked],
+            "", f"All {len(papers)} are in `unchecked.csv`."]
 
 
 def _your_list(account: dict | None) -> list[str]:
@@ -135,7 +167,21 @@ def _your_list(account: dict | None) -> list[str]:
     lines += [f"  - {md(title)}" for title in missing[:15]]
     if len(missing) > 15:
         lines.append(f"  - and {len(missing) - 15} more")
+    if missing:
+        left_out = sum(item["left_out_because"] is not None for item in account["missing_why"])
+        lines.append(f"- {left_out} of these were found, but left out by your filter. `not_in_graph.csv` has all of them, with the reason.")
     return [*lines, *[f"- Not compared: {md(item['entry'])} ({md(item['reason'])})" for item in unclear]]
+
+
+def _publication(papers: list[dict]) -> str:
+    kinds = Counter(paper["publication"] for paper in papers)
+    return (f"{kinds['published']} published, {count(kinds['preprint'], 'preprint')}, {kinds['unknown']} unknown. "
+            "A preprint may have been published without the databases knowing it")
+
+
+def _titles(titles: list[str]) -> str:
+    more = f" and {len(titles) - 5} more starting papers" if len(titles) > 5 else ""
+    return ", ".join(f"*{md(title)}*" for title in titles[:5]) + more
 
 
 def _line(paper: dict) -> str:
@@ -195,24 +241,37 @@ def build_report(graph: dict) -> str:
     seeds = [paper for paper in papers if paper["seed"]]
     found = [paper for paper in papers if not paper["seed"]]
     unchecked = [paper for paper in found if paper["status"] == "unchecked"]
+    matched = len(found) - len(unchecked)
     checked = sum(item["checked"] for item in run["keyword_counts"])
     rejected = sum(item["rejected"] for item in run["keyword_counts"])
     lines = [
         f"# Citation graph: {md(run['run'])}", "",
-        f"**{count(len(papers), 'paper')}** ({count(len(seeds), 'seed')}, {len(found)} found) and "
-        f"**{count(len(graph['citations']), 'citation')}**. "
+        f"**{count(matched, 'paper')}** "
+        f"{'found' if not settings['keywords'] else 'matches your keywords' if matched == 1 else 'match your keywords'}, "
+        f"besides {count(len(seeds), 'seed')}. **{count(len(graph['citations']), 'citation')}** between them. "
         f"State: {run['state']}.", "",
+        *([f"**Not found this way:** no database lists a paper of these years that cites {_titles(run['seeds_without_citing_papers'])}, "
+           "so follow-up work has to be looked for elsewhere.", ""] if run.get("seeds_without_citing_papers") else []),
         "## Search", "",
         f"- Keywords: `{settings['keywords']}`" if settings["keywords"] else "- Keywords: none",
     ]
     if run.get("papers_not_added"):
         lines[2] += f" {count(run['papers_not_added'], 'relevant paper')} found but not added."
+    if unchecked:
+        lines[2] += (f" **{count(len(unchecked), 'more paper')} in this graph could not be checked** against the keywords, for "
+                     "lack of an abstract. Many of these are probably off topic.")
+    if graph["unchecked"]:
+        lines[2] += (f" {count(len(graph['unchecked']), 'more paper')} could not be checked, because no abstract was found. "
+                     "Not in the graph, but listed in `unchecked.csv`.")
     if settings["keywords_explained"]:
         lines.append(f"- Meaning: {md(settings['keywords_explained'])}")
     lines += [
         f"- Years: {settings['from']} to {settings['to']}, for the papers found. Seeds can be from any year",
         f"- Levels: {run['levels_done']} of {settings['level']} completed, direction: {settings['direction']}",
         f"- Checked {checked} papers; rejected {rejected} that do not match the keywords",
+        f"- Publication: {_publication(found)}",
+        *([f"- {count(run['preprints_not_looked_up'], 'preprint')} could not be looked up at Semantic Scholar for a later venue"]
+          if run.get("preprints_not_looked_up") else []),
         f"- Data: {', '.join(graph['databases'])}",
         *([f"- {count(run['answers_reused'], 'answer')} of the paper databases reused from earlier searches, the oldest "
            f"from {run['oldest_answer'].replace('T', ' ')[:16]}. `--fresh` asks for everything again."]
@@ -230,7 +289,8 @@ def build_report(graph: dict) -> str:
     lines += _searched(graph["coverage"], len(seeds))
     lines += _databases_differ(graph)
     lines += _levels(run, papers, len(seeds), graph["levelling"])
-    lines += _left_out(graph["rejected"], len(seeds))
+    lines += _left_out(graph, len(seeds))
+    lines += _unchecked(graph["unchecked"], len(seeds))
     lines += _your_list(graph["your_list"])
     merged = sum(len(paper["versions"]) for paper in papers)
     if merged or graph["possible_duplicates"]:
@@ -255,6 +315,9 @@ def build_report(graph: dict) -> str:
         gaps.append("- The run was stopped before it finished.")
     if unchecked:
         gaps.append(f"- {count(len(unchecked), 'paper')} without a usable abstract, kept without a keyword check (`unchecked`).")
+    if graph["unchecked"]:
+        gaps.append(f"- {count(len(graph['unchecked']), 'paper')} could not be checked, because neither the title matches nor an "
+                    "abstract was found. Their citations were not followed.")
     gaps += [f"- Seed not used: {md(item['input'])} ({item['status']})" for item in run["seed_problems"]]
     lines += gaps or ["- No lookup failed or was cut short."]
     lines += ["- No citation database is complete, so this graph does not prove that a paper or citation does not exist.",

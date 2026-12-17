@@ -4,7 +4,7 @@ import json
 from collections.abc import Callable
 from datetime import date
 
-from sqlalchemy import func, select
+from sqlalchemy import func, insert, select
 from sqlalchemy.exc import IntegrityError
 
 from .config import Settings
@@ -12,11 +12,14 @@ from ..discovery.combine import citing_from_both
 from ..discovery.scheduler import Candidate, in_order
 from ..discovery.versions import KnownPapers, merge_version
 from ..exports import export_run
-from ..models import CitationRecord, PaperRecord, RunRecord
+from ..models import CitationRecord, PaperRecord, RejectedAbstract, RunRecord
 from ..providers import OpenAlexClient, ProviderBudgetExceeded, ProviderRateLimited, Work
 from ..providers.arxiv import arxiv_work, resolve_arxiv
 from ..providers.cache import AnswerCache
+from ..providers.openalex import SEMANTIC_SCHOLAR_BATCH, normalized_text
+from ..providers.publication import is_preprint_doi, publication
 from ..topics import KeywordExpression, parse_expression
+from ..topics.keywords import usable_abstract
 
 BATCH_FROM = 5  # single ID lookups are free at OpenAlex, so a batch only pays off in time
 
@@ -86,7 +89,6 @@ class DiscoveryRunner:
             "explanation": expression.explain(),
             "terms": expression.terms,
             "fields": "title+abstract",
-            "unchecked_policy": "kept",
             "levels": [],
         })
 
@@ -184,16 +186,26 @@ class DiscoveryRunner:
         run.exclusions_json = dumps(exclusions)
 
     @staticmethod
-    def _exclude(excluded: dict, reason: str, work: Work, level: int, parent: str, direction: str) -> None:
+    def _exclude(excluded: dict, reason: str, work: Work, level: int, parent: str, direction: str,
+                 missing: list[int] | None = None) -> None:
         """Remember a paper that was left out, and every paper that led to it, so that people can review it."""
         entry = excluded.setdefault((reason, work.canonical_id), {
             "reason": reason, "value": work.canonical_id, "level": level, "title": work.title,
             "authors": work.authors[:5], "year": work.year, "url": work.url,
             "citation_count": work.citation_count, "links": [],
         })
+        if missing is not None:
+            entry["missing"] = missing  # numbers of the keyword groups, see KeywordExpression.missing_groups
         link = [parent, direction]
         if link not in entry.setdefault("links", []):
             entry["links"].append(link)
+
+    @staticmethod
+    def _save_rejected_abstracts(session, works: list[Work]) -> None:
+        rows = {work.canonical_id: work.abstract for work in works if work.abstract}
+        if rows:
+            session.execute(insert(RejectedAbstract).prefix_with("OR IGNORE"),
+                            [{"canonical_id": key, "abstract": abstract} for key, abstract in rows.items()])
 
     def _mark_incomplete(self, run: RunRecord, reason: str, **details) -> None:
         coverage = loads(run.coverage_json, {})
@@ -251,7 +263,7 @@ class DiscoveryRunner:
                 key: work.raw[key]
                 for key in (
                     "bibliography_evidence", "seed_source", "provider", "anthology_id",
-                    "resolution_status", "merged_versions",
+                    "resolution_status", "merged_versions", "publication",
                 )
                 if key in work.raw
             },
@@ -277,6 +289,11 @@ class DiscoveryRunner:
         session.add(paper)
         session.flush()
         return paper
+
+    @staticmethod
+    def _include_unchecked(config: dict) -> bool:
+        # Runs of older versions have no such choice and kept these papers.
+        return bool(config.get("include_unchecked", True))
 
     @staticmethod
     def _add_version(paper: PaperRecord, other: Work) -> None:
@@ -427,15 +444,103 @@ class DiscoveryRunner:
             sources={(parent.canonical_id, direction): set(databases)},
         )
 
-    def _take_abstract(self, expression, work: Work, other: Work, counts: dict) -> None:
-        """A paper without a usable abstract takes the one of another version, if that one matches."""
-        if expression is None:
-            return
-        check = lambda item: expression.match(item.title, item.abstract, self.settings.keyword_min_abstract_words).status
-        if check(work) == "unchecked" and check(other) == "matched":
-            work.abstract = other.abstract
-            counts["unchecked"] -= 1
-            counts["matched"] += 1
+    def _take_abstract(self, expression, work: Work, other: Work, waiting: set[str], counts: dict) -> int:
+        """A paper without a usable abstract takes the one of another version, if that one matches.
+
+        Returns 1 if the paper is a relevant one because of that, otherwise 0.
+        """
+        if work.canonical_id not in waiting or not self._usable(other) or expression.match(
+                other.title, other.abstract, self.settings.keyword_min_abstract_words).status != "matched":
+            return 0
+        work.abstract = other.abstract
+        waiting.discard(work.canonical_id)
+        counts["unchecked"] -= 1
+        counts["matched"] += 1
+        return 1
+
+    def _usable(self, work: Work) -> bool:
+        return usable_abstract(work.abstract, self.settings.keyword_min_abstract_words)
+
+    def _look_up_abstracts(self, session, run: RunRecord, provider, checkpoint: dict, candidates: dict[str, Candidate]) -> None:
+        """Ask arXiv, then Semantic Scholar, for the abstracts that are missing. Saved after every answer."""
+        level = checkpoint["depth"] + 1
+        batch_sizes = {"arxiv": 100, "semantic_scholar": SEMANTIC_SCHOLAR_BATCH}
+        progress = checkpoint.setdefault("abstracts", {"source": "arxiv", "asked": [], "unanswered": []})
+        while progress["source"]:
+            source = progress["source"]
+            asked = set(progress["asked"])
+            todo = {}
+            for key in checkpoint["waiting"]:
+                work = candidates[key].work
+                identifier = work.arxiv_id and (work.arxiv_id.lower() if source == "arxiv" else f"ARXIV:{work.arxiv_id}")
+                if source == "semantic_scholar" and not identifier and work.doi:
+                    identifier = f"DOI:{work.doi}"
+                if identifier and key not in asked and not self._usable(work):
+                    todo[key] = identifier
+            session.refresh(run)
+            if run.stop_requested:
+                return
+            if not todo:
+                progress.update({"source": "semantic_scholar" if source == "arxiv" else None, "asked": []})
+                continue
+            batch = dict(list(todo.items())[:batch_sizes[source]])
+            ask = provider.arxiv_papers if source == "arxiv" else provider.semantic_scholar_papers
+            try:
+                found = ask(list(batch.values()), lambda: self._consume_request(session, run))
+                unanswered = set(progress["unanswered"]) - set(batch)
+            except Exception:  # whatever went wrong, the search can do without these abstracts, and says so
+                found, unanswered = {}, set(progress["unanswered"]) | set(batch)
+            for key, identifier in batch.items():
+                answer = found.get(identifier) or {}
+                if answer.get("abstract") and self._same_title(candidates[key].work.title, answer.get("title")):
+                    work = candidates[key].work
+                    if len(answer["abstract"]) > len(work.abstract or ""):
+                        work.abstract = answer["abstract"]
+            progress.update({"asked": [*progress["asked"], *batch], "unanswered": sorted(unanswered)})
+            checkpoint["candidates"] = {key: value.to_checkpoint() for key, value in candidates.items()}
+            run.checkpoint_json = dumps(checkpoint)
+            session.commit()
+        left = [key for key in progress["unanswered"] if not self._usable(candidates[key].work)]
+        if left:
+            self._mark_incomplete(run, "abstracts_not_looked_up", level=level, papers=len(left))
+
+    @staticmethod
+    def _same_title(own: str, other: str | None) -> bool:
+        """A wrong ID must not bring the abstract of another paper. Titles may differ a little."""
+        first, second = (set(normalized_text(title or "").split()) for title in (own, other))
+        return bool(first and second) and len(first & second) * 2 >= min(len(first), len(second))
+
+    def _judge_waiting(self, session, run: RunRecord, config: dict, checkpoint: dict, expression, candidates: dict[str, Candidate],
+                       excluded: dict) -> None:
+        """Decide about the papers that had no usable abstract: by the abstract found, or else by the title."""
+        level = checkpoint["depth"] + 1
+        delta = {"matched": 0, "rejected": 0, "unchecked": 0}
+        rejected: list[Work] = []
+        for key in checkpoint.pop("waiting", []):
+            candidate = candidates[key]
+            work = candidate.work
+            status = expression.match(work.title, work.abstract, self.settings.keyword_min_abstract_words).status
+            if status == "unchecked" and expression.matches_title(work.title):
+                status = "matched"
+            if status != "unchecked":
+                delta["unchecked"] -= 1
+                delta[status] += 1
+            if status == "matched" or (status == "unchecked" and self._include_unchecked(config)):
+                continue
+            missing = expression.missing_groups(work.title, work.abstract) if status == "rejected" else None
+            for parent, direction in sorted(candidate.links):
+                self._exclude(excluded, "keyword_mismatch" if status == "rejected" else "no_abstract", work, level,
+                              parent, direction, missing)
+            if status == "rejected":
+                rejected.append(work)
+            del candidates[key]
+        checkpoint.pop("abstracts", None)
+        self._save_rejected_abstracts(session, rejected)
+        self._record_keyword_level(run, expression, level, delta)
+        counters = loads(run.counters_json, {})
+        counters["keyword_excluded"] = int(counters.get("keyword_excluded") or 0) + delta["rejected"]
+        run.counters_json = dumps(counters)
+        run.exclusions_json = dumps(list(excluded.values()))
 
     def _collect_frontier(self, session, run: RunRecord, provider: OpenAlexClient, checkpoint: dict) -> dict:
         config = loads(run.config_json, {})
@@ -462,12 +567,28 @@ class DiscoveryRunner:
             max(0, max_papers - retained_count),
         )
 
-        new_candidates = sum(key not in stored for key in candidates)
+        waiting = set(checkpoint.get("waiting", []))  # no usable abstract yet; decided at the end of the level
+        new_candidates = sum(key not in stored and key not in waiting for key in candidates)
         expression = self._keyword_expression(config)
         keyword_rejected = set(checkpoint.get("keyword_rejected", []))
         excluded = {(item["reason"], item["value"]): item for item in loads(run.exclusions_json, [])}
 
         def seal_candidates(finalize_after: str | None = None) -> dict:
+            if finalize_after:
+                checkpoint["finalize_after_schedule"] = finalize_after
+                checkpoint.pop("force_finalize", None)
+            if waiting:
+                if not run.stop_requested:
+                    checkpoint.update({
+                        "stage": "finding_abstracts", "waiting": sorted(waiting),
+                        "candidates": {key: value.to_checkpoint() for key, value in candidates.items()},
+                    })
+                    run.checkpoint_json = dumps(checkpoint)
+                    session.commit()
+                    self.on_progress(run)
+                    self._look_up_abstracts(session, run, provider, checkpoint, candidates)
+                self._judge_waiting(session, run, config, checkpoint, expression, candidates, excluded)
+                waiting.clear()
             ordered = in_order(list(candidates.values()), [work_from_paper(paper) for paper in stored.values()])
             # Papers already in the graph come first: they only add citations, which a limit must not cut off.
             ordered.sort(key=lambda item: item.work.canonical_id not in stored)
@@ -480,9 +601,6 @@ class DiscoveryRunner:
             # Once collection is sealed, ordered_candidates is the durable
             # queue. Keeping candidates too would duplicate the whole level.
             checkpoint.pop("candidates", None)
-            if finalize_after:
-                checkpoint["finalize_after_schedule"] = finalize_after
-                checkpoint.pop("force_finalize", None)
             run.phase = "scheduling_frontier"
             run.checkpoint_json = dumps(checkpoint)
             session.commit()
@@ -507,6 +625,8 @@ class DiscoveryRunner:
                 checkpoint.get("parent_index", 0) * len(legacy_directions)
                 + checkpoint.get("direction_index", 0)
             )
+        if checkpoint.get("stage") == "finding_abstracts":  # interrupted after the last lookup of citations
+            start_operation = len(operations)
         self._set_level_progress(run, checkpoint["depth"] + 1, start_operation, len(operations))
         session.commit()
         for operation_index in range(start_operation, len(operations)):
@@ -598,6 +718,7 @@ class DiscoveryRunner:
             excluded_by_keyword = 0
             keyword_delta = {"checked": 0, "matched": 0, "rejected": 0, "unchecked": 0, "found_again": 0,
                              "versions_merged": 0}
+            rejected_now: list[Work] = []
             for found_work in found:
                 same = known.find(found_work)
                 if same and same != found_work.canonical_id:
@@ -607,7 +728,8 @@ class DiscoveryRunner:
                             self._add_version(stored[same], found_work)
                         elif merge_version(candidates[same].work, found_work):
                             keyword_delta["versions_merged"] += 1
-                            self._take_abstract(expression, candidates[same].work, found_work, keyword_delta)
+                            new_candidates += self._take_abstract(
+                                expression, candidates[same].work, found_work, waiting, keyword_delta)
                         found_work.canonical_id = same
                 if found_work.canonical_id in stored:
                     candidate = self._candidate_from_work(found_work, parent, direction)
@@ -634,6 +756,9 @@ class DiscoveryRunner:
                         self._exclude(excluded, "keyword_mismatch", found_work, depth + 1,
                                       parent.canonical_id, direction)
                         continue
+                    if ("no_abstract", found_work.canonical_id) in excluded and not self._usable(found_work):
+                        self._exclude(excluded, "no_abstract", found_work, depth + 1, parent.canonical_id, direction)
+                        continue
                     match = expression.match(
                         found_work.title, found_work.abstract, self.settings.keyword_min_abstract_words,
                     )
@@ -642,29 +767,36 @@ class DiscoveryRunner:
                     if match.status == "rejected":
                         keyword_rejected.add(found_work.canonical_id)
                         excluded_by_keyword += 1
-                        self._exclude(excluded, "keyword_mismatch", found_work, depth + 1,
-                                      parent.canonical_id, direction)
+                        self._exclude(excluded, "keyword_mismatch", found_work, depth + 1, parent.canonical_id, direction,
+                                      expression.missing_groups(found_work.title, found_work.abstract))
+                        rejected_now.append(found_work)
                         continue
+                    if match.status == "unchecked":
+                        waiting.add(found_work.canonical_id)
+                    excluded.pop(("no_abstract", found_work.canonical_id), None)  # an abstract has turned up
                 candidate = self._candidate_from_work(found_work, parent, direction)
                 if existing:
                     existing.merge(candidate)
+                    if expression is not None:
+                        new_candidates += self._take_abstract(expression, existing.work, found_work, waiting, keyword_delta)
                 else:
                     candidates[found_work.canonical_id] = candidate
                     known.add(found_work)
-                    new_candidates += 1
+                    new_candidates += found_work.canonical_id not in waiting
             # Enough papers for the limit: make no further lookups. The whole answer is used, because the
             # best papers are chosen from everything that was found.
-            waiting = operations[operation_index + 1:]
-            if new_candidates > level_candidate_limit or (waiting and new_candidates >= level_candidate_limit):
+            not_done = operations[operation_index + 1:]
+            if new_candidates > level_candidate_limit or (not_done and new_candidates >= level_candidate_limit):
                 self._mark_incomplete(
                     run, "level_paper_capacity", level=depth + 1, limit=level_candidate_limit,
-                    papers_not_searched=len({index for index, _direction in waiting}), papers_to_search=len(frontier),
+                    papers_not_searched=len({index for index, _direction in not_done}), papers_to_search=len(frontier),
                 )
                 checkpoint["force_finalize"] = (
                     "partial_limit_reached" if level_candidate_limit == max_papers - retained_count
                     else "collection_budget_reached"
                 )
             run.exclusions_json = dumps(list(excluded.values()))
+            self._save_rejected_abstracts(session, rejected_now)
             if parent.is_seed:
                 for seed_result in checkpoint.get("seed_results", []):
                     if seed_result.get("canonical_id") == parent.canonical_id:
@@ -692,6 +824,7 @@ class DiscoveryRunner:
                     counters["keyword_excluded"] = int(counters.get("keyword_excluded") or 0) + excluded_by_keyword
                     run.counters_json = dumps(counters)
                 checkpoint["keyword_rejected"] = sorted(keyword_rejected)
+            checkpoint["waiting"] = sorted(waiting)
             checkpoint["candidates"] = {key: value.to_checkpoint() for key, value in candidates.items()}
             checkpoint["operation_index"] = operation_index + 1
             self._set_level_progress(run, checkpoint["depth"] + 1, operation_index + 1, len(operations))
@@ -866,6 +999,33 @@ class DiscoveryRunner:
         run.coverage_json = dumps(coverage)
         session.commit()
 
+    def _look_up_venues(self, session, run: RunRecord, provider) -> None:
+        """Ask Semantic Scholar where the kept preprints were published later. OpenAlex often doesn't know."""
+        waiting: dict[str, tuple[PaperRecord, dict]] = {}
+        for paper in session.scalars(select(PaperRecord).where(PaperRecord.run_id == run.id)):
+            raw = loads(paper.raw_json, {})
+            kind = (raw.get("publication") or {}).get("kind") or ("preprint" if is_preprint_doi(paper.doi) else None)
+            if kind == "preprint" and not raw.get("venue_looked_up") and (paper.arxiv_id or paper.doi):
+                waiting[f"ARXIV:{paper.arxiv_id}" if paper.arxiv_id else f"DOI:{paper.doi}"] = (paper, raw)
+        unanswered = 0
+        for start in range(0, len(waiting), SEMANTIC_SCHOLAR_BATCH):
+            batch = dict(list(waiting.items())[start:start + SEMANTIC_SCHOLAR_BATCH])
+            try:
+                found = provider.semantic_scholar_papers(list(batch), lambda: self._consume_request(session, run))
+            except Exception:  # the result is complete without it; the report says what is not known
+                unanswered += len(batch)
+                continue
+            for identifier, (paper, raw) in batch.items():
+                answer = found.get(identifier) or {}
+                later = publication(None, answer.get("venue"))
+                if later["kind"] == "published" and self._same_title(paper.title, answer.get("title")):
+                    raw["publication"] = later
+                paper.raw_json = dumps({**raw, "venue_looked_up": True})
+        coverage = loads(run.coverage_json, {})
+        coverage["preprints_not_looked_up"] = unanswered
+        run.coverage_json = dumps(coverage)
+        session.commit()
+
     def _annotate(self, session, run: RunRecord) -> None:
         """Tag every retained paper with the keyword terms it mentions."""
         run.phase = "annotating"
@@ -879,11 +1039,14 @@ class DiscoveryRunner:
                 paper.classification_status = "unfiltered"
                 continue
             match = expression.match(paper.title, paper.abstract, self.settings.keyword_min_abstract_words)
+            status = match.status
+            if status == "unchecked" and expression.matches_title(paper.title):
+                status = "matched"
             paper.topics_json = dumps(match.matched_terms)
             paper.relevance_scores_json = dumps({
                 term: 1.0 if term in match.fields else 0.0 for term in expression.terms
             })
-            paper.classification_status = "seed" if paper.is_seed else match.status
+            paper.classification_status = "seed" if paper.is_seed else status
             retained[paper.classification_status] += 1
         if expression is not None:
             coverage = loads(run.coverage_json, {})
@@ -891,8 +1054,9 @@ class DiscoveryRunner:
             run.coverage_json = dumps(coverage)
         session.commit()
 
-    def _finalize(self, session, run: RunRecord, reason: str | None) -> None:
+    def _finalize(self, session, run: RunRecord, provider, reason: str | None) -> None:
         self._complete_edges(session, run)
+        self._look_up_venues(session, run, provider)
         self._annotate(session, run)
         run.phase = "exporting"
         session.commit()
@@ -949,12 +1113,12 @@ class DiscoveryRunner:
                         checkpoint["force_finalize"] = "user_stopped"
                     config = loads(run.config_json, {})
                     if checkpoint.get("force_finalize"):
-                        self._finalize(session, run, checkpoint["force_finalize"])
+                        self._finalize(session, run, provider, checkpoint["force_finalize"])
                         return
                     if checkpoint["depth"] >= config["depth"] or not checkpoint["frontier"]:
-                        self._finalize(session, run, None)
+                        self._finalize(session, run, provider, None)
                         return
-                    if checkpoint.get("stage") == "collecting":
+                    if checkpoint.get("stage") in {"collecting", "finding_abstracts"}:
                         checkpoint = self._collect_frontier(session, run, provider, checkpoint)
                     if checkpoint.get("stage") == "scheduling":
                         checkpoint = self._schedule_frontier(session, run, checkpoint)

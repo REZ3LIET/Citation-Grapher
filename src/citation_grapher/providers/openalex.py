@@ -12,21 +12,24 @@ from urllib.parse import quote
 
 import httpx
 
+from .publication import publication
+
 
 DOI_RE = re.compile(r"(?:https?://(?:dx\.)?doi\.org/|doi:\s*)?(10\.\d{4,9}/[-._;()/:A-Z0-9]+)$", re.I)
-ARXIV_RE = re.compile(r"(?:https?://arxiv\.org/(?:abs|pdf)/|arxiv:\s*)?([a-z-]+/\d{7}|\d{4}\.\d{4,5})(?:v\d+)?(?:\.pdf)?$", re.I)
+ARXIV_RE = re.compile(r"(?:https?://arxiv\.org/(?:abs|pdf|html)/|arxiv:\s*)?([a-z-]+/\d{7}|\d{4}\.\d{4,5})(?:v\d+)?(?:\.pdf)?$", re.I)
 OPENALEX_RE = re.compile(r"(?:https?://openalex\.org/)?(W\d+)$", re.I)
 ACL_RE = re.compile(r"https?://(?:www\.)?aclanthology\.org/([^/?#]+)/?", re.I)
 
 IDS_PER_REQUEST = 100
 SEMANTIC_SCHOLAR = "https://api.semanticscholar.org"
 SEMANTIC_SCHOLAR_PAGE = 1000
+SEMANTIC_SCHOLAR_BATCH = 500
 # Without a key, all of its users share one limit, and the first try is often refused.
 SEMANTIC_SCHOLAR_SECONDS_BETWEEN = 1.0
 SEMANTIC_SCHOLAR_RETRY_SECONDS = 2.0
 # All that parse_work() reads. A list answer with only these fields is about a third smaller.
 WORK_FIELDS = ("id,doi,ids,title,authorships,publication_year,primary_location,abstract_inverted_index,"
-               "cited_by_count,referenced_works")
+               "cited_by_count,referenced_works,type")
 
 
 class ProviderBudgetExceeded(RuntimeError):
@@ -243,7 +246,7 @@ def parse_work(payload: dict, resolution_method: str | None = None) -> Work:
         url=primary.get("landing_page_url") or (f"https://doi.org/{doi}" if doi else payload.get("id")),
         citation_count=payload.get("cited_by_count"),
         referenced_works=[_short_openalex_id(item) for item in payload.get("referenced_works") or []],
-        raw=payload,
+        raw={**payload, "publication": publication(doi, source.get("display_name"), payload.get("type"), source.get("type"))},
         resolution_method=resolution_method,
     )
 
@@ -279,6 +282,7 @@ def parse_semantic_scholar_work(payload: dict) -> Work:
         raw={
             "provider": "semantic_scholar",
             "semantic_scholar_id": payload.get("paperId"),
+            "publication": publication(doi, payload.get("venue")),
         },
         resolution_method="citation_edge:semantic_scholar",
     )
@@ -312,7 +316,8 @@ class OpenAlexClient:
         if self.cache:
             self.cache.close()
 
-    def _request(self, path: str, params: dict | None, consume_request) -> httpx.Response:
+    def _request(self, path: str, params: dict | None, consume_request, *, body: dict | None = None) -> httpx.Response:
+        """A GET request, or with a `body` a question that some sites take as POST."""
         # Relative paths are OpenAlex. Absolute URLs are other sites, which must not see the key.
         headers = (
             {"Authorization": f"Bearer {self.api_key.get_secret_value()}"}
@@ -326,7 +331,7 @@ class OpenAlexClient:
                 if wait > 0:
                     self.sleeper(wait)
                 self._last_shared = time.monotonic()
-            response = self.client.get(path, params=params, headers=headers)
+            response = self.client.request("GET" if body is None else "POST", path, params=params, headers=headers, json=body)
             if response.status_code not in {429, 500, 502, 503, 504}:
                 response.raise_for_status()
                 return response
@@ -381,7 +386,7 @@ class OpenAlexClient:
                 return work
             acl_match = ACL_RE.fullmatch(cleaned)
             if acl_match:
-                return self._resolve_acl(cleaned, acl_match.group(1), consume_request)
+                return self._resolve_acl(re.sub(r"\.pdf$", "", acl_match.group(1), flags=re.I), consume_request)
             # An arbitrary URL path is not paper metadata. Searching it and
             # accepting the first result can silently substitute another paper.
             return None
@@ -455,7 +460,8 @@ class OpenAlexClient:
         self._looked_up.update({value: replace(resolved[value]) for value in waiting if value in resolved})
         return resolved, failed
 
-    def _resolve_acl(self, url: str, anthology_id: str, consume_request) -> Work | None:
+    def _resolve_acl(self, anthology_id: str, consume_request) -> Work | None:
+        url = f"https://aclanthology.org/{anthology_id}/"  # without the last slash the site only redirects
         response = self._request(url, None, consume_request)
         parser = _CitationMetaParser()
         parser.feed(response.text)
@@ -477,6 +483,15 @@ class OpenAlexClient:
             raw={"provider": "acl_anthology", "anthology_id": anthology_id},
             resolution_method="provider_identifier:acl_anthology",
         )
+        if doi := DOI_RE.search(next(iter(parser.values.get("citation_doi", [])), "")):
+            try:
+                payload = self._get(f"/works/https://doi.org/{quote(doi.group(1), safe='')}", None, consume_request)
+                if normalized_text(payload.get("title") or "") == normalized_text(title):
+                    work = parse_work(payload, "provider_identifier:acl_doi")
+                    work.raw.setdefault("seed_source", {"provider": "acl_anthology", "id": anthology_id})
+                    return work
+            except httpx.HTTPError:
+                pass  # OpenAlex may have the paper without this DOI
         try:
             payload = self._get("/works", {"search": title, "select": WORK_FIELDS, "per-page": 5}, consume_request)
         except (httpx.HTTPError, ProviderBudgetExceeded):
@@ -779,6 +794,23 @@ class OpenAlexClient:
             if report["capped"] and not report["reason"]:
                 report["reason"] = "candidate_budget"
         return works[:candidate_limit], report
+
+    def arxiv_papers(self, arxiv_ids: list[str], consume_request) -> dict[str, dict]:
+        """What arXiv says about up to 100 papers, by lowercase ID."""
+        from .arxiv import resolve_arxiv_many
+
+        return resolve_arxiv_many([item.lower() for item in arxiv_ids], consume_request, cache=self.cache)
+
+    def semantic_scholar_papers(self, identifiers: list[str], consume_request) -> dict[str, dict]:
+        """What Semantic Scholar says about up to 500 papers, by the ID asked for ("ARXIV:..." or "DOI:...")."""
+        response = self._request(
+            f"{SEMANTIC_SCHOLAR}/graph/v1/paper/batch", {"fields": "title,abstract,venue,externalIds"},
+            consume_request, body={"ids": identifiers[:SEMANTIC_SCHOLAR_BATCH]},
+        )
+        answers = response.json()
+        if not isinstance(answers, list) or len(answers) != len(identifiers[:SEMANTIC_SCHOLAR_BATCH]):
+            raise ValueError("Semantic Scholar gave an answer of another length than the question")
+        return {identifier: answer for identifier, answer in zip(identifiers, answers) if answer}
 
     def semantic_scholar_citing(self, work: Work, max_pages: int, consume_request) -> tuple[list[Work], dict]:
         """All citing papers that Semantic Scholar lists, newest first, whatever their year."""

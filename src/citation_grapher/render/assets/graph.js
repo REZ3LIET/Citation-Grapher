@@ -28,9 +28,10 @@
     return parts.flatMap(([value, label], index) => [index ? ' · ' : '', el('strong', { textContent: String(value) }), label]);
   };
   // The same orders as ranking.py.
+  const unchecked = (paper) => (paper.status === 'unchecked' ? 1 : 0);
   const sorts = {
-    'seed-links': (paper) => [-paper.seed_links, -paper.cited_in_graph, -(paper.cited_total || 0)],
-    'keyword-match': (paper) => [paper.title_matches ? 0 : 1, -paper.title_keywords.length, -paper.keywords.length, -paper.seed_links, -paper.cited_in_graph],
+    'seed-links': (paper) => [unchecked(paper), -paper.seed_links, -paper.title_keywords.length, -paper.cited_in_graph, -(paper.cited_total || 0)],
+    'keyword-match': (paper) => [unchecked(paper), paper.title_matches ? 0 : 1, -paper.title_keywords.length, -paper.keywords.length, -paper.seed_links, -paper.cited_in_graph],
     'cited-here': (paper) => [-paper.cited_in_graph, -(paper.cited_total || 0)],
     'cited-total': (paper) => [-(paper.cited_total || 0)],
     newest: (paper) => [-(paper.year || 0), -paper.seed_links, -paper.cited_in_graph],
@@ -67,6 +68,7 @@
     });
     $('chips').append(chip);
   });
+  $('preprint-label').hidden = !papers.some((paper) => paper.publication === 'preprint');
   $('known-label').hidden = !papers.some((paper) => paper.known);
   if (!papers.some((paper) => paper.status === 'unchecked')) { $('unchecked-label').hidden = true; $('legend-unchecked').hidden = true; }
 
@@ -147,7 +149,7 @@
     button.addEventListener('click', () => select(paper.id));
     return el('li', {}, button);
   };
-  const tag = (paper) => paper.seed ? 'seed' : [paper.known && 'you have this', paper.status === 'unchecked' && 'unchecked'].filter(Boolean).join(' · ');
+  const tag = (paper) => paper.seed ? 'seed' : [paper.known && 'you have this', paper.status === 'unchecked' && 'unchecked', paper.publication === 'preprint' && 'preprint'].filter(Boolean).join(' · ');
   const statusText = { seed: 'Seed paper', matched: 'Matches the keywords', unchecked: 'Not checked: no usable abstract', unfiltered: 'No keyword filter' };
   function linked(title, ids) {
     if (!ids.length) return [];
@@ -171,7 +173,7 @@
     panel.replaceChildren(...[
       back, el('h2', { textContent: paper.title, style: 'margin-top:12px' }),
       el('p', { textContent: paper.authors.slice(0, 10).join(', ') + (paper.authors.length > 10 ? ` and ${paper.authors.length - 10} more` : '') }),
-      el('p', { className: 'muted', textContent: paper.venue || '' }),
+      el('p', { className: 'muted', textContent: paper.publication === 'preprint' ? 'Preprint' : paper.published_in || paper.venue || '' }),
       el('p', { className: 'muted numbers' }, ...numbers(paper)),
       el('p', { className: 'muted', textContent: `${statusText[paper.status] || paper.status}.${paper.known && !paper.seed ? ' You have this paper.' : ''}` }),
       paper.versions.length ? el('p', { className: 'muted', textContent: `Merged with another version: ${paper.versions.map((version) => version.canonical_id).join(', ')}` }) : null,
@@ -188,7 +190,8 @@
     const words = $('search').value.toLowerCase().split(/\s+/).filter(Boolean);
     const from = Number($('from').value) || firstYear, to = Number($('to').value) || lastYear;
     const fits = (paper) => {
-      if (paper.year < from || paper.year > to || (paper.status === 'unchecked' && !$('unchecked').checked) || (paper.known && $('hide-known').checked)) return false;
+      if (paper.year < from || paper.year > to || (paper.status === 'unchecked' && !$('unchecked').checked) || (paper.known && $('hide-known').checked)
+        || (paper.publication === 'preprint' && $('hide-preprints').checked)) return false;
       if ([...chosen].some((keyword) => !paper.keywords.includes(keyword))) return false;
       const text = `${paper.title} ${paper.authors.join(' ')} ${paper.abstract || ''}`.toLowerCase();
       return words.every((word) => text.includes(word));
@@ -200,7 +203,7 @@
     highlight(); renderPanel();
   }
   function reset() {
-    $('search').value = ''; $('from').value = firstYear; $('to').value = lastYear; $('unchecked').checked = true; $('hide-known').checked = false;
+    $('search').value = ''; $('from').value = firstYear; $('to').value = lastYear; $('unchecked').checked = true; $('hide-known').checked = false; $('hide-preprints').checked = false;
     chosen.clear(); document.querySelectorAll('#chips button').forEach((chip) => chip.setAttribute('aria-pressed', 'false'));
     selected = null; applyFilters(); fit();
   }

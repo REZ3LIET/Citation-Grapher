@@ -25,9 +25,6 @@ Items here are not available yet. Finished work is in `CHANGELOG.md`.
 - Add a foundational-paper discovery mode using backward citation tracing and
   influence-based ranking. Evaluate DFS as one traversal option, but do not treat
   traversal order alone as evidence that a work is foundational.
-- Offer to re-check "unchecked" papers (no abstract) when a later provider
-  response supplies an abstract, instead of keeping them unjudged.
-- Evaluate better resolution for arbitrary publication pages.
 - Investigate citation-context enrichment where a suitable provider permits it.
 
 ## Analysis and visualization

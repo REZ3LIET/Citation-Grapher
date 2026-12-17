@@ -15,12 +15,11 @@ class Settings(BaseSettings):
     max_candidates_per_parent_direction: int = 600
     max_pending_candidates_per_depth: int = 10_000
     max_provider_requests_per_run: int = 1_500
-    # Defaults for new runs; each run saves its own values. Both count retained papers:
-    # keyword matches, seeds and unchecked papers.
+    # Defaults for new runs; each run saves its own values. Both count the papers in the graph.
     default_pause_at: int = 500
     default_max_papers: int = 1_000
-    # Abstracts shorter than this cannot be checked against the keyword filter; such
-    # papers are kept and labelled "unchecked".
+    # Abstracts shorter than this cannot be checked against the keyword filter. Such papers are
+    # looked up elsewhere, and are "unchecked" if that gives nothing.
     keyword_min_abstract_words: int = 20
     # Answers of OpenAlex and arXiv are reused for this long; 0 turns that off. See providers/cache.py.
     cache_hours: float = 24.0

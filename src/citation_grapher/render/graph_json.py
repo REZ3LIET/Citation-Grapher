@@ -9,14 +9,18 @@ from ..core.runner import loads
 from ..core.store import RunStore
 from ..levelling import levelling
 from ..discovery.versions import author_keys, possible_duplicates
-from ..models import CitationRecord, PaperRecord
+from ..models import CitationRecord, PaperRecord, RejectedAbstract
 from ..providers.openalex import normalized_text
 from ..topics import parse_expression
+from ..core.config import Settings
+from ..providers.publication import is_preprint_doi
+from ..suggest import suggest_words
+from ..topics.keywords import usable_abstract
 from .layout import assign_layers, place
 
 
 KIND = "citation-grapher-graph"
-FORMAT = 4
+FORMAT = 5
 
 DATABASES = {"openalex": "OpenAlex", "semantic_scholar": "Semantic Scholar", "arxiv": "arXiv",
              "source_bibliography": "arXiv", "acl_anthology": "ACL Anthology"}
@@ -25,25 +29,26 @@ DATABASES = {"openalex": "OpenAlex", "semantic_scholar": "Semantic Scholar", "ar
 REJECTED_FOR = {"keyword_mismatch": "keywords", "outside_year_range": "years", "missing_year": "no year"}
 
 
-def _rejected(exclusions: list[dict], papers: list[dict]) -> list[dict]:
-    """Papers that were left out, the ones with most links to the seeds first."""
+def _left_out(exclusions: list[dict], papers: list[dict], reasons: dict[str, str]) -> list[dict]:
+    """Papers that were left out for one of the reasons, the ones with most links to the seeds first."""
     seeds = {paper["id"] for paper in papers if paper["seed"]}
     kept = {}
     for paper in papers:
         kept.setdefault(normalized_text(paper["title"]), set()).update(author_keys(paper["authors"]))
     result = []
     for item in exclusions:
-        if item["reason"] not in REJECTED_FOR:
-            continue  # a seed that could not be used; the status reports those
+        if item["reason"] not in reasons:
+            continue  # another list, or a seed that could not be used; the status reports those
         if author_keys(item.get("authors", [])) & kept.get(normalized_text(item.get("title") or ""), set()):
             continue  # another version of this paper is in the graph
         parents = {parent for parent, _direction in item.get("links", [])}
         result.append({
             "id": item["value"], "title": item.get("title"), "authors": item.get("authors", []), "year": item.get("year"),
-            "url": item.get("url"), "cited_total": item.get("citation_count"), "reason": REJECTED_FOR[item["reason"]],
-            "level": item.get("level"), "seed_links": len(parents & seeds), "links": len(parents),
+            "url": item.get("url"), "cited_total": item.get("citation_count"), "reason": reasons[item["reason"]],
+            "missing": item.get("missing"), "level": item.get("level"), "seed_links": len(parents & seeds), "links": len(parents),
         })
-    result.sort(key=lambda item: (item["reason"] != "keywords", -item["seed_links"], -item["links"],
+    # Papers that only one keyword group kept out come first: they are the likeliest mistakes.
+    result.sort(key=lambda item: (item["reason"] != "keywords", len(item["missing"] or ()) != 1, -item["seed_links"], -item["links"],
                                   -(item["cited_total"] or 0), item["title"] or "", item["id"]))
     return result
 
@@ -60,9 +65,13 @@ def _coverage(attempts: list[dict], papers: list[dict]) -> list[dict]:
                                             "level": paper["level"], "citing": None, "references": None,
                                             "databases": None})
         known, collected = attempt.get("known_total"), attempt.get("retrieved") or 0
+        if known is None and not collected:  # the backup was asked because OpenAlex knows none, and it does not count
+            known = next((item["known_total"] for item in attempt.get("provider_attempts", [])
+                          if item.get("known_total") is not None), None)
         fallback = attempt.get("fallback_from") and not attempt.get("by_database")
         note = ("lookup failed" if attempt.get("failed") else "no data in the databases" if attempt.get("unsupported")
                 else "backup source" if fallback else "cut off" if attempt.get("capped")
+                else "none known" if not collected and not known
                 else "some entries not identified" if known and collected < known else None)
         row["citing" if attempt["direction"] == "forward" else "references"] = {
             "collected": collected, "known": known, "note": note}
@@ -80,7 +89,20 @@ def _coverage(attempts: list[dict], papers: list[dict]) -> list[dict]:
         not row["seed"], min(share(row["citing"]), share(row["references"])), row["title"]))
 
 
-def build_graph(store: RunStore, status: dict) -> dict:
+def _publication(record: PaperRecord) -> dict:
+    """Older runs saved no venue type, so for them only the DOI of a preprint server says something."""
+    saved = loads(record.raw_json, {}).get("publication") or {
+        "kind": "preprint" if is_preprint_doi(record.doi) else "unknown", "venue": None}
+    return {"publication": saved["kind"], "published_in": saved["venue"]}
+
+
+def rejected_abstracts(store: RunStore) -> dict[str, str]:
+    with store.sessions() as session:
+        return dict(session.execute(select(RejectedAbstract.canonical_id, RejectedAbstract.abstract)).all())
+
+
+def build_graph(store: RunStore, status: dict, abstracts: dict[str, str] | None = None) -> dict:
+    min_words = Settings().keyword_min_abstract_words
     with store.sessions() as session:
         records = session.scalars(
             select(PaperRecord).where(PaperRecord.run_id == store.run_id).order_by(PaperRecord.canonical_id)
@@ -110,8 +132,11 @@ def build_graph(store: RunStore, status: dict) -> dict:
             "doi": record.doi, "arxiv_id": record.arxiv_id, "openalex_id": record.openalex_id, "url": record.url,
             "versions": [{key: version.get(key) for key in ("canonical_id", "openalex_id", "doi", "arxiv_id", "url")}
                          for version in loads(record.raw_json, {}).get("merged_versions", [])],
-            "seed": record.is_seed, "level": record.depth,
+            **_publication(record), "seed": record.is_seed, "level": record.depth,
             "status": record.classification_status,  # seed, matched, unchecked or unfiltered
+            # What the keywords were compared with. None for seeds and unchecked papers.
+            "checked_by": None if record.classification_status != "matched"
+            else "title and abstract" if usable_abstract(record.abstract, min_words) else "title",
             "keywords": loads(record.topics_json, []),
             "title_keywords": title.matched_terms if title else [],
             "title_matches": title is not None and title.status == "matched",
@@ -140,6 +165,9 @@ def build_graph(store: RunStore, status: dict) -> dict:
         status = {**status, "incomplete_because": [*status["incomplete_because"], {
             "reason": "older_version_directions", "count": unpaired,
             "meaning": "This run was made by an older version that could reverse some citations. Run the search again."}]}
+    left_out = _left_out(exclusions, papers, REJECTED_FOR)
+    unchecked = _left_out(exclusions, papers, {"no_abstract": "no abstract"})
+    known.why_missing(own_list, [*left_out, *unchecked])
     followed = _coverage(coverage.get("retrieval_attempts", []), papers)
     return {
         "kind": KIND, "format": FORMAT,
@@ -147,7 +175,10 @@ def build_graph(store: RunStore, status: dict) -> dict:
         "run": {key: value for key, value in status.items() if key not in skip},
         "databases": sorted({DATABASES[name] for name in used if name in DATABASES}) or ["OpenAlex"],
         "layers": headings, "papers": papers, "citations": citations,
-        "rejected": _rejected(exclusions, papers), "coverage": followed,
+        "rejected": left_out,
+        "suggested_words": suggest_words(expression, left_out, abstracts or {}) if expression else [],
+        "filter_groups": expression.group_labels if expression else [],  # "missing" has numbers of these
+        "unchecked": unchecked, "coverage": followed,
         "levelling": levelling(papers, citations, followed, status["levels_done"]),
         "your_list": own_list,
         "possible_duplicates": possible_duplicates(papers),

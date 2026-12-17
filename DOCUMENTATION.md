@@ -32,7 +32,7 @@ folder. Only Claude Code is tested.
 
 0. **Key**, once: ask whether the user has an OpenAlex key, and where it is kept.
 1. **Resolve** the user's input into seed papers.
-2. **Ask** for keywords, years, level and paper limit.
+2. **Ask** for keywords, years, level and paper limit, and test the filter on known papers.
 3. **Run** discovery until it ends or pauses.
 4. **Report** the result and what is missing.
 5. **Answer** questions from `graph.json`.
@@ -43,7 +43,11 @@ folder. Only Claude Code is tested.
 lists, PDFs and folders of PDFs, in any mix. Every entry is reported as found,
 ambiguous or unresolved. Repeated papers are merged.
 
-- **IDs and URLs:** DOI, arXiv, OpenAlex and ACL Anthology.
+- **IDs and URLs:** DOI, arXiv, OpenAlex and ACL Anthology (page or PDF).
+- **Other web pages:** the DOI and title that the page states for search engines are
+  looked up like any DOI or title. Only public addresses are read, with limits on size,
+  time and redirects. If a site blocks programs, the tool says so and asks for the title
+  or DOI; it does not try to get around it.
 - **Titles:** one exact match (ignoring case and punctuation) is accepted.
   Versions of one paper, with the same title and a shared author, count as one,
   and the most-cited version is used. Anything else is returned as candidates. The
@@ -60,7 +64,7 @@ ambiguous or unresolved. Repeated papers are merged.
 
 | Command | Purpose |
 |---|---|
-| `resolve`, `validate` | Find papers; check and explain a keyword filter |
+| `resolve`, `validate` | Find papers; check and explain a keyword filter, and test it on known papers (`--papers`) |
 | `run`, `status`, `stop`, `resume`, `continue`, `expand` | Start and control a run |
 | `papers`, `show`, `path` | Ask questions about a finished run |
 | `known` | Mark the papers that the user already has |
@@ -92,7 +96,8 @@ Every command accepts `--json`. Results go to stdout and progress to stderr.
   lists from arXiv HTML pages when OpenAlex has none.
 - **ACL Anthology** pages supply metadata for ACL URLs.
 - **Semantic Scholar** is the second source for papers that cite a seed (section 3.4),
-  and the backup when OpenAlex fails or has none. It lists up to 1,000 papers per
+  and the backup when OpenAlex fails or has none. It also supplies missing abstracts
+  (section 6.3) and later venues of preprints (section 8.4). It lists up to 1,000 papers per
   request, newest first. Without a key, it often refuses the first try.
 
 IDs are looked up in batches of up to 100. OpenAlex may keep an arXiv paper under its
@@ -212,12 +217,15 @@ For each paper found:
 
 1. it is dropped if its year is missing or outside the range;
 2. it is dropped if its title and abstract do not match the keywords;
-3. otherwise it is merged with earlier finds and waits to be added.
+3. if it has no usable abstract, it waits until the lookups of the level are done
+   (section 6.3);
+4. otherwise it is merged with earlier finds and waits to be added.
 
 A paper that is already in the graph is not checked or counted again
 (`found_again`), but its citations are saved. Therefore, papers kept = seeds +
-matched + unchecked, unless the maximum or `stop` left some out (`papers_not_added`).
-Dropped papers are listed in `rejected.csv`.
+matched, unless the maximum or `stop` left some out (`papers_not_added`). Reports name
+the matched papers first, because seeds are no finds. Dropped papers are listed in
+`rejected.csv`, unchecked ones in `unchecked.csv`.
 
 - **Direction:** `both` (default), `forward` (papers that cite) or `backward`
   (papers that are cited). With `both`, the references of the seeds are looked up
@@ -247,8 +255,8 @@ Dropped papers are listed in `rejected.csv`.
 | Papers per citation list | 600 | `CITATION_GRAPHER_MAX_CANDIDATES_PER_PARENT_DIRECTION` |
 | Requests per run | 1,500 | `CITATION_GRAPHER_MAX_PROVIDER_REQUESTS_PER_RUN` |
 
-The pause and the maximum count **relevant papers kept**: keyword matches, seeds
-and unchecked papers. Rejected papers never count. Both values are saved with the
+The pause and the maximum count **relevant papers kept**: keyword matches and seeds.
+Rejected and unchecked papers never count (unchecked ones do with `--include-unchecked`). Both values are saved with the
 run.
 
 A run pauses when it holds exactly the pause number of papers and another one is
@@ -298,6 +306,12 @@ filters, `validate` explains them in plain English, and the user chooses.
 - Multi-word terms work with or without quotes. A trailing `*` matches a word
   prefix (`unlearn*`).
 
+`validate --papers` tests a filter on papers that should pass, such as the seeds or the
+user's reading list. It names the papers that fail and the keyword groups they lack, and
+counts how many papers each group stops, alone or together with others. Papers without an
+abstract are reported as not tested. `resolve` saves abstracts in the seeds file, so
+testing on seeds needs no requests. `run` reports how many seeds pass, too.
+
 ### 6.2 How papers are matched
 
 A term matches case-insensitively as a whole word or phrase in the title or the
@@ -310,13 +324,32 @@ Each paper found during discovery is checked before it is admitted:
 | Result | When | What happens |
 | --- | --- | --- |
 | matched | The abstract is long enough and the filter is satisfied | Kept, expanded, and counted |
-| rejected | The abstract is long enough and the filter is not satisfied | Not in the graph and not expanded; listed in `rejected.csv` and by `papers --rejected` |
-| unchecked | No abstract, or one shorter than 20 words | Kept and counted; labelled, so it can be hidden on the graph page |
+| rejected | The abstract is long enough and the filter is not satisfied | Not in the graph and not expanded; listed with the keyword groups it lacks in `rejected.csv` and by `papers --rejected` |
+| unchecked | No usable abstract found, and the title alone does not match | Listed in `unchecked.csv` and by `papers --unchecked`; not in the graph, not counted, not followed |
 
 Seeds are always kept, whether or not they match. After discovery, every
 retained paper is tagged with the keyword terms it mentions; these tags drive
 the filters on the graph page and in `papers`. The introduction and full text are
 not checked.
+
+### 6.3 Papers without an abstract
+
+An abstract of fewer than 20 words does not count. When all citations of a level are
+collected, missing abstracts are asked for together: arXiv first, then Semantic Scholar.
+An abstract is used only if it comes with a similar title. Then the keywords decide. If
+there is still no abstract, a paper is kept only if its title alone matches. All others
+go to the separate list. If a database does not answer, the run is `partial`
+(`abstracts_not_looked_up`).
+
+`run --include-unchecked` keeps these papers in the graph, marked as unchecked, and
+follows their citations. Runs of versions before December 17, 2026 did this always.
+
+### 6.4 Why papers were left out
+
+For each rejected paper, the missing keyword groups and the abstract are saved. Lists of
+rejected papers start with those that lack only one group. From these, the report names
+words per group that are much more common there than in the other rejected papers. These
+are hints for a wider filter. The tool never changes the filter.
 
 ## 7. Coverage
 
@@ -329,11 +362,11 @@ not searched, so a result is never presented as complete when it is not:
   least complete lookup (for example "300 of 653 collected").
 - `REPORT.md` shows, for each seed, how many of its known citing papers and references
   were collected, least covered first. `coverage.csv` covers all followed papers.
-- Rejected papers are listed, the ones with the most links to seeds first, because
-  they show which words the filter lacks.
+- Rejected papers are listed with the keyword groups they lack (section 6.4).
+- A seed that no database lists as cited gets a warning at the top of the report.
 - For each level, the report shows how many papers were new and how many were reached
   from several seeds, and says whether the search is levelling off (section 7.1).
-- Papers without a usable abstract are kept as `unchecked` and counted separately.
+- Papers without a usable abstract are listed and counted separately.
 - Seeds that could not be used are listed with the reason.
 - `literature_coverage_complete` is always false, because no database is complete.
 
@@ -378,10 +411,11 @@ seed. `latest` names the run that commands use by default.
 
 - **Layers** (default): cited work to the left of the seeds, citing work to the
   right, further levels further out. **Connections** arranges papers by their links.
-- Seeds are orange diamonds, matches are blue circles, unchecked papers are hollow.
+- Seeds are orange diamonds, matches are blue circles, unchecked papers (if included)
+  are hollow.
   Larger means cited more often within the graph.
-- Filters: text, years, keywords (a paper must have all the chosen ones) and
-  unchecked papers. Seeds stay visible for orientation. With a list of known papers, a
+- Filters: text, years, keywords (a paper must have all the chosen ones),
+  unchecked papers and preprints. Seeds stay visible for orientation. With a list of known papers, a
   switch hides those.
 - The list can be sorted, and shows each paper's year and both citation counts.
 - Choosing a paper shows its abstract, keywords, citations and the path to the
@@ -396,16 +430,20 @@ and https links can be opened.
 by ID, URL, title or part of a title. If several fit, the candidates are returned.
 Papers can be sorted by separate signals; there is no combined score:
 
-- `seed-links` (default): directly linked to the most seeds, then most cited here;
+- `seed-links` (default): directly linked to the most seeds, then most keywords in the
+  title, then most cited here;
 - `keyword-match`: the title alone passes the filter, then keywords in the title;
 - citations in the graph or overall, year, or title.
+
+In the first two, unchecked papers come last. `show` also explains papers that were left out.
 
 `known` compares the graph with the user's own lists by ID, then by exact title. The
 list is saved with the run, so it still applies after `expand`. It also reads PDFs and
 folders of PDFs, without requests. A PDF is recognized by its own arXiv ID together with
 the title, by its built-in title, or by a title on the first page that is followed by the
 first author. Anything else is reported as unclear or as not in the graph. The beginning
-of the first page is saved in the run folder (`known.json`).
+of the first page is saved in the run folder (`known.json`). The listed papers that are
+not in the graph are written to `not_in_graph.csv`, with the reason if it is known.
 
 `grid` counts papers
 per pair of categories, each written as a keyword filter. Next to each count it gives
@@ -426,14 +464,16 @@ the same papers and citations for agents.
 One row per paper, the papers linked to the most seeds first. The main columns come
 first: `title`, `authors`, `year`, `citations_total` (database count),
 `citations_in_graph` and `seed_links`. Then `you_have_it`, `is_seed`, `level`,
-`status` (`seed`, `matched` or `unchecked`), the keywords, links and IDs, and the
+`status` (`seed`, `matched` or `unchecked`), `publication` and `published_in`, the keywords, links and IDs, and the
 abstract last. An unknown citation count is empty, not 0. Text that a spreadsheet
 would run as a formula is escaped.
 
-#### `rejected.csv` and `coverage.csv`
+#### `rejected.csv`, `unchecked.csv` and `coverage.csv`
 
 `rejected.csv` lists the papers left out by the keywords or the years, with the
-reason, year, citations and links to seeds. `coverage.csv` has a row for every paper
+reason, missing keyword groups, year, citations and links to seeds. `unchecked.csv` lists
+the papers that could not be checked. The abstracts of rejected papers are in
+`rejected_abstracts.json`, because they are large. `coverage.csv` has a row for every paper
 whose citations were followed: collected and known citing papers and references, and
 failed lookups.
 
@@ -461,13 +501,23 @@ keyword expression, and coverage includes the `keyword_filter` block (section 7)
 
 Contains the directed retained graph for interoperable graph tools.
 
+### 8.4 Preprints
+
+Each paper is marked `published`, `preprint` or `unknown`, from the DOI, type and venue in
+the databases. At the end of a run, Semantic Scholar is asked once whether the kept
+preprints have a later venue. If so, they count as published. Workshops count as venues,
+too. Preprints can be hidden in lists (`--no-preprints`) and on the page, but they are always
+searched. A preprint may have been published without the databases knowing it, so the
+tool never says that a paper was not peer reviewed.
+
 ## 9. Settings and privacy
 
 Settings are environment variables that start with `CITATION_GRAPHER_`; the fields
 are in `core/config.py`. The tool does not read `.env` files.
 
 Only IDs, titles and citation lookups are sent to the paper databases, plus the
-OpenAlex key if there is one (section 3.1). Saved answers (section 3.3) stay on the
+OpenAlex key if there is one (section 3.1). A web page that the user gives as a paper is
+opened on its own site, without the key. Saved answers (section 3.3) stay on the
 computer, too. PDFs, lists,
 keywords and results stay on the computer.
 
@@ -477,7 +527,10 @@ keywords and results stay on the computer.
   so keyword search is still needed.
 - Versions of a paper with different titles are not merged.
 - Keywords are compared with titles and abstracts, not the full text.
-- Web pages other than the supported ones cannot be resolved by URL.
+- Some publisher sites block programs, so their links cannot be read.
+- Papers without an abstract anywhere are not followed, so papers that only they lead to
+  are not found unless they are included.
+- Keywords cannot tell apart two meanings of one word. `NOT` terms can help.
 - Semantic Scholar is asked about seeds only, and its reference lists are not used.
 - Codex and other agents are not tested yet.
 

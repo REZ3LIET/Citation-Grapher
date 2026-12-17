@@ -30,7 +30,7 @@ def paper(identifier, *, seed=False, level=1, directions=(), cited=0, **fields):
     return {"id": identifier, "title": f"Paper {identifier}", "authors": ["Ada"], "year": 2024, "venue": None,
             "abstract": "Text", "doi": None, "arxiv_id": None, "openalex_id": None, "url": None, "seed": seed,
             "level": 0 if seed else level, "status": "seed" if seed else "matched", "keywords": [],
-            "directions": list(directions), "from_seeds": [], "versions": [], "seed_links": 1, "title_keywords": [], "title_matches": False, "known": None, "cited_total": 1, "cited_in_graph": cited,
+            "directions": list(directions), "from_seeds": [], "versions": [], "seed_links": 1, "title_keywords": [], "title_matches": False, "known": None, "publication": "unknown", "published_in": None, "cited_total": 1, "cited_in_graph": cited,
             "cites_in_graph": 0, "layer": 0, "x": 0, "y": 0, **fields}
 
 
@@ -62,7 +62,9 @@ def test_run_writes_graph_page_and_report(capsys):
     assert set(status["files"]) >= {"graph.html", "graph.json", "REPORT.md", "papers.csv", "graph.graphml"}
     graph = json.loads(Path(status["files"]["graph.json"]).read_text())
     by_id = {item["openalex_id"]: item for item in graph["papers"]}
-    assert (by_id["W1"]["status"], by_id["W2"]["status"], by_id["W6"]["status"]) == ("seed", "matched", "unchecked")
+    assert (by_id["W1"]["status"], by_id["W2"]["status"], "W6" in by_id) == ("seed", "matched", False)
+    assert [item["title"] for item in graph["unchecked"]] == ["Untitled draft"]
+    assert "Untitled draft" in Path(status["files"]["unchecked.csv"]).read_text()
     assert (by_id["W7"]["level"], by_id["W7"]["layer"], by_id["W2"]["cited_in_graph"]) == (2, -2, 1)
     page = Path(status["files"]["graph.html"]).read_text()
     assert not re.search("@@[A-Z]+@@", page)
@@ -79,14 +81,18 @@ def hostile_graph():
            "settings": {"keywords": "a", "keywords_explained": "any of [a]", "from": 2020, "to": 2026, "level": 1, "direction": "both"}}
     papers = [paper("S", seed=True, title=HOSTILE, authors=[HOSTILE], abstract=HOSTILE),
               paper("U", status="unchecked", cited=1, title=HOSTILE)]
-    return {"run": run, "layers": [], "papers": papers, "citations": [edge("S", "U")], "possible_duplicates": [], "levelling": [], "your_list": {"new": 1, "already_yours": 0, "not_in_graph": [HOSTILE],
+    return {"run": run, "layers": [], "papers": papers, "citations": [edge("S", "U")], "possible_duplicates": [], "levelling": [], "your_list": {"new": 1, "already_yours": 0, "not_in_graph": [HOSTILE], "missing_why": [{"entry": HOSTILE, "left_out_because": None}],
                                                        "unclear": [{"entry": HOSTILE, "reason": "x"}]},
             "coverage": [{"id": "S", "title": HOSTILE, "seed": True, "level": 0, "citing": {"collected": 1, "known": 2, "note": "cut off"}, "references": None,
                           "databases": {"openalex": {"collected": 1, "known": 1}, "semantic_scholar": {"collected": 1, "complete": True},
                                         "both": 0, "only_openalex": 1, "only_semantic_scholar": 0}}],
-            "databases": ["OpenAlex"],
+            "databases": ["OpenAlex"], "filter_groups": [HOSTILE, "b"],
+            "suggested_words": [{"group": HOSTILE, "near_misses": 5, "words": [{"word": HOSTILE, "papers": 3}],
+                                 "words_of_other_groups": [{"word": HOSTILE, "papers": 3}]}],
+            "unchecked": [{"id": "N", "title": HOSTILE, "authors": [], "year": 2024, "url": None, "cited_total": None,
+                           "reason": "no abstract", "missing": None, "level": 1, "seed_links": 1, "links": 1}],
             "rejected": [{"id": "R", "title": HOSTILE, "authors": [HOSTILE], "year": 2024, "url": None, "cited_total": None,
-                          "reason": "keywords", "level": 1, "seed_links": 1, "links": 1}]}
+                          "reason": "keywords", "missing": [0], "level": 1, "seed_links": 1, "links": 1}]}
 
 
 def test_hostile_paper_text_stays_data_in_the_page():
@@ -108,12 +114,13 @@ def test_report_escapes_paper_text_and_lists_every_gap():
 def test_papers_filters_and_sorts(capsys):
     call(capsys, *BASE)
     _, result = call(capsys, "papers", "--json", "--limit", "2")
-    assert (result["total"], result["shown"]) == (6, 2)
+    assert (result["total"], result["shown"]) == (5, 2)
     titles = lambda *argv: [item["title"] for item in call(capsys, "papers", "--json", *argv)[1]["papers"]]
     assert titles("--keyword", "unlearning", "--sort", "title") == [
         "Unlearning alpha", "Unlearning beta", "Unlearning delta", "Unlearning gamma"]
     assert titles("--unchecked") == ["Untitled draft"]
-    assert "Untitled draft" not in titles("--no-unchecked")
+    assert "Untitled draft" not in titles()
+    assert call(capsys, "papers", "--json", "--unchecked", "--sort", "title")[0] == 2
     assert titles("--level", "2") == ["Unlearning delta"]
     assert titles("--level", "0") == ["Seed paper W1"]
     assert titles("--text", "beta") == ["Unlearning beta"]

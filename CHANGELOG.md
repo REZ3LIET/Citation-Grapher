@@ -510,6 +510,91 @@ cite it are exactly what such a search is for.
 **Tests:** 5 new in `test_coverage.py`. **Gate:** 385 passed. A live search from a 2024 seed for 2025 and
 2026, forward only, now keeps 282 papers besides the seed (130 of 2025, 152 of 2026). Before, it failed.
 
+### Step 28 — Missing abstracts are looked up, and unchecked papers get their own list (2026-12-17)
+
+**Why:** an agent reported that 589 of the 731 papers in a saved search could not be checked, because the
+databases had no abstract. arXiv, Semantic Scholar and Crossref have one for 242 of them, and none of the
+242 matches the filter. So nearly all of these papers were noise, and their citations were followed, too.
+
+- When the lookups of a level are done, missing abstracts are asked for together: arXiv, then Semantic
+  Scholar. This is a step of its own, so an interrupted run goes on there.
+- A paper that still has none is kept only if its title alone matches. The others are in `unchecked.csv` and
+  `papers --unchecked`: not in the graph, not counted, not followed. `run --include-unchecked` keeps them.
+- The report, `status` and the graph page name the matching papers first, apart from the seeds.
+- Older runs keep their papers. `render` gives them the new first line.
+
+**Tests:** new `test_unchecked.py`. **Gate:** 404 passed.
+
+### Step 29 — Filters tested before the search (2026-12-17)
+
+- `validate FILTER --papers LIST`: which known papers pass, which fail, and what each keyword group stops.
+- `resolve --out` saves abstracts, so testing on seeds needs no requests. At most 50 titles of other lists
+  are looked up by default (`--look-up`).
+- `run` reports how many seeds pass the filter.
+
+**Tests:** new `test_filter_test.py`. **Gate:** 414 passed. In the saved search, 6 of 9 seeds pass.
+
+### Step 30 — Why papers were left out (2026-12-17)
+
+- The missing keyword groups and the abstract of each rejected paper are saved. Papers that lack only one
+  group come first. `papers --rejected --abstracts` and `show` use them.
+- The report suggests words per group, from at least 10 papers that lack only that group. The filter is never
+  changed automatically.
+
+**Tests:** new `test_rejected.py`.
+
+### Step 31 — More links accepted (2026-12-17)
+
+- ACL Anthology links work without the last `/` and as `.pdf`. A report blamed a wrong DOI, but the tool
+  builds none: these forms were not read at all.
+- Other paper pages are read for the DOI and title that they state. Sites that block programs are named as
+  such. Only public addresses are opened, and the OpenAlex key is never sent there.
+
+**Tests:** new `test_pages.py`. **Gate for steps 30 and 31:** 446 passed. Live: NeurIPS, ICLR, Nature and
+both ACL forms found; IEEE and OpenReview reported as blocking; a local address refused.
+
+### Step 32 — Order, warnings and shorter output (2026-12-17)
+
+- Unchecked papers come last, and keywords in the title break ties between papers linked to equally many seeds.
+- A seed without any known citing paper gets a warning at the top of the report and in `status`.
+- `status --all` and "no run found" name the folder that was searched.
+- `known` and `run --known` print counts only. Papers of the list that are not in the graph are in
+  `not_in_graph.csv`.
+
+**Tests:** new `test_warnings.py`. **Gate:** 450 passed, and one test of the old order was corrected.
+
+### Step 33 — Preprints marked (2026-12-17)
+
+- Papers are `published`, `preprint` or `unknown`. Semantic Scholar is asked once for later venues of the kept
+  preprints.
+- `papers --no-preprints`, a checkbox on the graph page, and two columns in `papers.csv`.
+- `graph.json` has format 5 for steps 28 to 33. Older results need `citation-grapher render` once.
+
+**Tests:** new `test_publication.py`. **Gate:** 467 passed.
+
+### Step 34 — Documentation and final check for steps 28 to 33 (2026-12-17)
+
+The search from the report was repeated live, with the same settings:
+
+| | Before | After |
+|---|---:|---:|
+| Matching papers, besides 9 seeds | 133 | 123 |
+| Unchecked papers | 589, in the graph | 128, separate list |
+| Lookups | 370 | 201 |
+| `graph.json` | 4.9 MB | 2.6 MB |
+
+- The 10 papers lost are all on level 2 and were reachable only through unchecked papers.
+  `--include-unchecked` is the way to follow those. No new paper was found.
+- 81 of the kept papers are published, 48 are preprints and 3 are unknown (seeds included). 10 arXiv papers got a
+  later venue; a check by hand had found 8.
+- One keyword group alone kept out 998, 124 and 13 papers.
+- The filter test, preprints, left-out papers and new limits are in the skill, its references, `README.md`,
+  `DOCUMENTATION.md` and `CLAUDE.md`. Two finished items left `TODO.md`.
+
+**Final check:** 470 tests pass, also in a clean Python 3.10 install. Two saved searches, rendered again, have
+the same papers and citations (854 and 3,993; 731 and 1,247). The graph page was opened in light and dark: the
+checkbox and every sort order work, without script errors or network requests.
+
 ## simplify_search
 
 Goal of this branch:

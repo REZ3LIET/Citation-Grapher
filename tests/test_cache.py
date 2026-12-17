@@ -206,8 +206,8 @@ def test_command_line_reports_and_clears(capsys, monkeypatch, tmp_path):
         return json.loads(capsys.readouterr().out)
     first, again, fresh = run(), run(), run("--fresh")
     assert (first["answers_reused"], first["oldest_answer"]) == (0, None) and first["requests_used"] > 0
-    assert again["requests_used"] == 1  # Semantic Scholar, whose answers are not saved
-    assert again["answers_reused"] == first["requests_used"] - 1
+    assert again["requests_used"] == 2  # Semantic Scholar, whose answers are not saved
+    assert again["answers_reused"] == first["requests_used"] - 2
     assert again["papers_kept"] == first["papers_kept"] == fresh["papers_kept"] == 2
     assert (fresh["answers_reused"], fresh["requests_used"]) == (0, first["requests_used"])
     report = open(again["files"]["REPORT.md"], encoding="utf-8").read()

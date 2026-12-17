@@ -59,7 +59,7 @@ citation-grapher resolve "Large Language Model Unlearning" papers.csv --out cita
 Exit code 0 means every entry was found. Exit code 3 means some need attention:
 
 - `ambiguous`: show the candidates (title, first author, year, citations) and let the user choose.
-- `unresolved`: read `reason`. For a PDF, read its first page yourself and look up its title. For an unsupported web page, find the paper's title or DOI on the page. Otherwise tell the user.
+- `unresolved`: read `reason`. For a PDF, read its first page yourself and look up its title. If a website blocks programs (IEEE, ACM and OpenReview sometimes do), ask the user for the title or DOI. Otherwise tell the user.
 
 Add each chosen paper by its `seed` value:
 
@@ -78,11 +78,14 @@ Skip any that the user already answered.
 3. **Level.** How many citation steps to follow: 1 (recommended first), 2 or 3. Each level is much larger than the one before, and a run can be expanded later.
 4. **Paper limit.** The number of relevant papers at which to pause and ask. Default 500; 0 never pauses. Papers that fail the keywords are not counted.
 
-Check the filter. Show the user the `explanation` before you start:
+Test every filter that you suggest, and the user's own, before the search. The seeds should pass; so should other papers that the user already knows belong to the topic:
 
 ```bash
-citation-grapher validate "(unlearning) AND (llm, large language model)" --json
+citation-grapher validate "(unlearning) AND (llm, large language model)" --papers citation-grapher-out/seeds.json --json
+citation-grapher validate "(unlearning) AND (llm, large language model)" --papers citation-grapher-out/seeds.json reading-list.csv --json
 ```
+
+Show the user the `explanation`, how many papers pass (`test.pass` of `test.tested`), which fail, and the groups they lack. `stops_alone` counts the papers that only this group stops: widen that group first, with words from the failed papers. Say how many could not be tested (`no_abstract`, `not_looked_up`). Each title without an ID costs a search, so at most 50 are looked up (`--look-up`). A seed that fails is still used; the user decides whether the filter fits the topic.
 
 ## Step 3: Run
 
@@ -96,7 +99,7 @@ Level 1 from a few seeds usually takes under a minute. For level 2 or 3, or more
 citation-grapher status --json
 ```
 
-Other options: `--direction forward` (only papers that cite the seeds) or `backward` (only papers the seeds cite), `--max-papers` (default 1000, the hard end of a run), `--name`. If the user already mentioned a library or reading list of their own, add `--known my-library.bib` (a list, or a folder of PDFs) to mark what is new to them. Answers of the databases are reused for 24 hours, so trying another filter is quick; add `--fresh` only if the user wants the newest papers.
+Other options: `--direction forward` (only papers that cite the seeds) or `backward` (only papers the seeds cite), `--max-papers` (default 1000, the hard end of a run), `--name`. If the user already mentioned a library or reading list of their own, add `--known my-library.bib` (a list, or a folder of PDFs) to mark what is new to them. Papers without an abstract are looked up in arXiv and Semantic Scholar; those that still have none go to a separate list, are not followed and do not count. Use `--include-unchecked` only if the user wants them in the graph. Answers of the databases are reused for 24 hours, so trying another filter is quick; add `--fresh` only if the user wants the newest papers.
 
 | Exit code | `state` | What to do |
 |---|---|---|
@@ -119,16 +122,19 @@ citation-grapher stop --json
 
 Read `REPORT.md` from `files`. Tell the user, briefly:
 
-- how many papers were kept, checked and rejected. Kept = seeds + matched + unchecked. In `keyword_counts`, `found_again` papers were already in the graph, and `versions_merged` are second versions of a kept paper. If `papers_not_added` is there, that many more were found but left out by the limit;
+- how many papers match the keywords (`papers_matched`), besides the seeds. Use this number, not `papers_kept`, which also counts the seeds. Then how many were checked and rejected, and how many could not be checked (`papers_unchecked`, in `unchecked.csv`, not in the graph). In `keyword_counts`, `found_again` papers were already in the graph, and `versions_merged` are second versions of a kept paper. If `papers_not_added` is there, that many more were found but left out by the limit;
 - the papers closest to the seeds and the most-cited ones within the graph, with their years and citation counts, and any pattern you see;
+- `seeds_without_citing_papers`, if any: no database lists a paper that cites these, so follow-up work must be looked for elsewhere, for example in Google Scholar;
+- `seeds_and_the_filter`: seeds that the filter would have left out;
 - what is missing, and how well each seed was searched (the table "How well this was searched", all rows in `coverage.csv`). Both OpenAlex and Semantic Scholar were asked about the seeds. If the user wants to rely on a citation that only one of them reports ("Where the two databases differ"), suggest checking it in the paper;
 - whether the search is levelling off ("Is the search levelling off?" in the report), with its numbers. If it says "no statement", give the reason instead of judging yourself. "Still finding many new papers" is a reason to suggest more seeds or a higher limit;
-- rejected papers that seem to belong to the topic. Read the top of the list below. If their titles share a word that the filter lacks, suggest a wider filter;
+- rejected papers that seem to belong to the topic. The list below starts with those that lack only one keyword group (`missing_groups`). Read their abstracts, then suggest a wider filter if they share a word that it lacks. The report may name such words under "Papers your keywords left out". They are hints: never add them without asking;
 - pairs under "Duplicates" in the report that may be the same paper. The tool does not merge those;
 - the full path of `graph.html`, which opens in any browser without a connection.
 
 ```bash
-citation-grapher papers --rejected --limit 30 --json
+citation-grapher papers --rejected --abstracts --limit 15 --json
+citation-grapher papers --unchecked --limit 20 --json
 ```
 
 Offer next steps: a question about the papers, another level, a different filter (a new run), or marking the papers that the user already has (step 5).
@@ -144,17 +150,19 @@ These commands read saved files and use no requests. They use the latest run; ad
 ```bash
 citation-grapher papers --keyword unlearning --from 2024 --sort cited-here --limit 20 --json
 citation-grapher papers --text "privacy" --json
+citation-grapher papers --sort keyword-match --no-preprints --json
 citation-grapher show "Who's Harry Potter" --json
 citation-grapher path "Negative Preference Optimization" "Large Language Model Unlearning" --json
 ```
 
-- `--sort` takes `seed-links` (default: linked directly to the most seeds), `keyword-match` (keywords in the title first), `cited-here`, `cited-total`, `newest`, `oldest` or `title`. New papers have few citations, so use `newest` for recent work. There is no overall relevance score: say which order you used.
+- `--sort` takes `seed-links` (default: linked directly to the most seeds), `keyword-match` (keywords in the title first), `cited-here`, `cited-total`, `newest`, `oldest` or `title`. New papers have few citations, so use `newest` for recent work. Use `keyword-match` when the user asks for the papers closest to the topic. There is no overall relevance score: say which order you used.
 - `cited_in_graph` counts citations between papers in this graph. `cited_total` is the database's overall count.
-- `show` gives the abstract, what the paper cites and what cites it. Read abstracts before you describe what a paper does.
+- `publication` is `published` (with `published_in`), `preprint` or `unknown`. `--no-preprints` hides preprints. A preprint may have been published without the databases knowing it, so never say that a paper was not peer reviewed.
+- `show` gives the abstract, what the paper cites and what cites it. It also finds papers that were left out, and says why. Read abstracts before you describe what a paper does.
 - If a name fits several papers, the command returns `candidates`; use an `id`.
-- The folder also has `papers.csv`, `rejected.csv`, `coverage.csv`, `citations.csv`, `graph.graphml` and `graph.json` for other tools.
+- The folder also has `papers.csv`, `rejected.csv`, `unchecked.csv`, `coverage.csv`, `citations.csv`, `graph.graphml` and `graph.json` for other tools.
 
-**Papers the user already has.** Compare the graph with their own lists (`.bib`, `.csv`, `.tsv`, `.json`, `.txt`, `.md`), PDFs or folders of PDFs, then list only what is new. Name everything in one command, because each call replaces the earlier list. Tell them about entries in `unclear`:
+**Papers the user already has.** Compare the graph with their own lists (`.bib`, `.csv`, `.tsv`, `.json`, `.txt`, `.md`), PDFs or folders of PDFs, then list only what is new. Name everything in one command, because each call replaces the earlier list. Tell them about entries in `unclear`. The answer has only counts; their papers that are not in the graph, with the reason, are in `not_in_graph.csv` (`not_in_graph_file`):
 
 ```bash
 citation-grapher known my-library.bib ~/papers --json

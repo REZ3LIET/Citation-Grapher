@@ -55,10 +55,11 @@ class Workspace:
                 path = Path(name)
             if not (path / DATABASE_NAME).is_file():
                 known = ", ".join(self.names()) or "none"
-                raise StoreError(f"No run named {name!r} in {self.root}. Known runs: {known}")
+                raise StoreError(f"No run named {name!r} in {self.root.resolve()}. Known runs: {known}")
             return RunStore(path.resolve())
         pointer = self.root / LATEST_NAME
         latest = pointer.read_text(encoding="utf-8").strip() if pointer.is_file() else ""
         if not latest or not (self.root / latest / DATABASE_NAME).is_file():
-            raise StoreError(f"No latest run in {self.root}. Start one with `citation-grapher run`, or name one with --run.")
+            raise StoreError(f"No latest run in {self.root.resolve()}. Start one with `citation-grapher run`, name one with "
+                             "--run, or name the folder of earlier runs with --out-dir.")
         return RunStore(self.root / latest)

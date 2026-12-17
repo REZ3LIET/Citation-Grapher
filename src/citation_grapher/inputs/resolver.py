@@ -10,12 +10,14 @@ from pathlib import Path
 import httpx
 
 from ..core.config import Settings
-from ..discovery.versions import same_paper
+from ..discovery.versions import author_keys, same_paper
 from ..providers import OpenAlexClient, ProviderBudgetExceeded, ProviderRateLimited, Work
 from ..providers.arxiv import arxiv_work, resolve_arxiv, search_arxiv_titles
 from ..providers.cache import AnswerCache
 from ..providers.openalex import ACL_RE, ARXIV_RE, DOI_RE, OPENALEX_RE, normalized_text
+from ..topics.keywords import usable_abstract
 from .lists import LIST_SUFFIXES, Item, read_list
+from .pages import read_page
 from .pdfs import in_folder, read_pdf, title_in_text
 
 
@@ -50,8 +52,10 @@ def _card(work: Work, seed: str | None = None) -> dict:
 
 
 class InputResolver:
-    def __init__(self, settings: Settings, on_progress: Callable[[str], None] | None = None, fresh: bool = False):
+    def __init__(self, settings: Settings, on_progress: Callable[[str], None] | None = None, fresh: bool = False,
+                 title_searches: int | None = None):
         self.settings = settings
+        self.title_searches = title_searches  # how many titles may be searched for; None is no limit
         self.on_progress = on_progress or (lambda _message: None)
         self.requests = 0
         self.columns_not_used: dict[str, list[str]] = {}
@@ -160,6 +164,10 @@ class InputResolver:
                 "canonical_id": work.canonical_id, "abstract": work.abstract, **_card(work, seed)}
 
     def _from_title(self, source: str, title: str, note: str = "") -> dict:
+        if self.title_searches is not None:
+            if self.title_searches <= 0:
+                return {"status": "not_looked_up", "source": source, "input": title, "reason": "Limit for title searches reached"}
+            self.title_searches -= 1
         result = self.by_title(title)
         if result["status"] == "resolved":
             return self._resolved(source, result["work"], result["matched_by"] + note)
@@ -167,6 +175,35 @@ class InputResolver:
         if result.get("candidates"):
             entry["candidates"] = [_card(work) for work in result["candidates"][:CANDIDATES_SHOWN]]
         return entry
+
+    def _from_page(self, source: str, url: str) -> dict:
+        """The paper that a web page is about, if the page says so and the database agrees."""
+        self._consume()
+        page = read_page(url, self.settings.request_timeout_seconds)
+        if page.problem:
+            return {"status": "unresolved", "source": source, "input": url, "reason": page.problem}
+        doubtful = []
+        if page.doi:
+            work, _reason = self.by_identifier(page.doi)
+            if work and normalized_text(work.title) in {normalized_text(title) for title in page.titles}:
+                return self._resolved(source, work, "DOI on the page")
+            doubtful += [work] if work else []
+        reason = "The paper that this page names was not found"
+        for title in page.titles:
+            found = self.by_title(title)
+            if found["status"] == "resolved":
+                work = found["work"]
+                if not page.authors or not work.authors or author_keys(page.authors) & author_keys(work.authors):
+                    return self._resolved(source, work, "title on the page")
+                found["candidates"], found["reason"] = [work], "The paper with this title has other authors"
+            if found.get("candidates"):
+                doubtful += found["candidates"]
+                reason = found["reason"]
+        if doubtful:
+            return {"status": "ambiguous", "source": source, "input": url, "reason": f"{reason} (read from the page)",
+                    "candidates": [_card(work) for work in self._merge_versions(doubtful)[:CANDIDATES_SHOWN]]}
+        return {"status": "unresolved", "source": source, "input": url, "reason": reason,
+                **({"title_on_the_page": page.titles[0]} if page.titles else {})}
 
     def item(self, item: Item) -> dict:
         if item.problem:
@@ -186,8 +223,12 @@ class InputResolver:
             title = None
         if title:
             return self._from_title(item.source, title)
+        page = next((value.strip() for value in item.identifiers
+                     if re.match(r"https?://", value.strip(), re.I) and not is_identifier(value)), None)
+        if page:
+            return self._from_page(item.source, page)
         if reason is None:
-            reason = "This page is not a supported paper URL (DOI, arXiv, OpenAlex, ACL Anthology). Give the paper's title or DOI."
+            reason = "This is not a paper ID or title. Give the paper's title or DOI."
         return {"status": "unresolved", "source": item.source, "input": item.label, "reason": reason}
 
     def pdf(self, path: Path, source: str) -> dict:
@@ -256,8 +297,40 @@ class InputResolver:
             return {"status": "unresolved", "source": source, "input": source, "reason": str(exc)}
 
 
-def resolve_inputs(values: list[str], settings: Settings, on_progress=None, fresh: bool = False) -> dict:
-    resolver = InputResolver(settings, on_progress, fresh)
+def add_abstracts(papers: list[dict], settings: Settings) -> None:
+    """Ask arXiv, then Semantic Scholar, for the abstracts that papers lack. What fails stays without one."""
+    from ..core.known import paper_keys
+
+    resolver = InputResolver(settings)
+    try:
+        for source, size in (("arxiv", 100), ("doi", 500)):
+            wanted = {}
+            for paper in papers:
+                if usable_abstract(paper.get("abstract"), settings.keyword_min_abstract_words):
+                    continue
+                keys = {kind: value for key in sorted(paper_keys(paper["canonical_id"]) | paper_keys(paper["seed"]))
+                        for kind, value in [key.split(":", 1)]}
+                if source == "arxiv" and "arxiv" in keys:
+                    wanted.setdefault(keys["arxiv"], []).append(paper)
+                elif source == "doi" and ("arxiv" in keys or "doi" in keys):
+                    name = f"ARXIV:{keys['arxiv']}" if "arxiv" in keys else f"DOI:{keys['doi']}"
+                    wanted.setdefault(name, []).append(paper)
+            ask = resolver.client.arxiv_papers if source == "arxiv" else resolver.client.semantic_scholar_papers
+            for start in range(0, len(wanted), size):
+                try:
+                    found = ask(list(wanted)[start:start + size], resolver._consume)
+                except Exception:  # a test of a filter is still useful without some abstracts; it counts them
+                    continue
+                for identifier, answer in found.items():
+                    for paper in wanted.get(identifier, ()):
+                        paper["abstract"] = answer.get("abstract") or paper.get("abstract")
+    finally:
+        resolver.close()
+
+
+def resolve_inputs(values: list[str], settings: Settings, on_progress=None, fresh: bool = False,
+                   title_searches: int | None = None) -> dict:
+    resolver = InputResolver(settings, on_progress, fresh, title_searches)
     entries: list[dict] = []
     skipped: list[str] = []
     try:
@@ -280,6 +353,8 @@ def resolve_inputs(values: list[str], settings: Settings, on_progress=None, fres
         "papers": list(papers.values()),
         "ambiguous": [entry for entry in entries if entry["status"] == "ambiguous"],
         "unresolved": [entry for entry in entries if entry["status"] == "unresolved"],
+        **({"not_looked_up": sum(entry["status"] == "not_looked_up" for entry in entries),
+            "titles_searched": title_searches - resolver.title_searches} if title_searches is not None else {}),
         "files_not_read": skipped,
         "columns_not_used": resolver.columns_not_used,
         "seed_years": [min(years), max(years)] if years else None,

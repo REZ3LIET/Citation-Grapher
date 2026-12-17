@@ -90,7 +90,7 @@ def export_run(session, run: RunRecord, runs_dir: Path) -> dict[str, str]:
         "limitations": [
             "Each discovered paper is citation-connected to at least one supplied seed; seed components may be disconnected.",
             "Retrieval completeness does not imply complete scholarly-literature coverage.",
-            "Keywords are matched on title and abstract only; papers without a usable abstract are kept as unchecked.",
+            "Keywords are matched on title and abstract only; papers without a usable abstract are unchecked: listed apart, or kept if the run says include_unchecked.",
         ],
     }
     metadata_path = directory / "run_metadata.json"

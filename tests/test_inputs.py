@@ -6,6 +6,7 @@ import citation_grapher.inputs.resolver as resolver_module
 from citation_grapher.cli import main
 from citation_grapher.core.config import Settings
 from citation_grapher.inputs import is_identifier, resolve_inputs
+from citation_grapher.inputs.pages import Page
 from citation_grapher.inputs.lists import column_role, read_list
 from citation_grapher.providers import ProviderRateLimited, Work
 from fakes import make_pdf
@@ -45,6 +46,11 @@ class Database:
         consume()
         Database.asked.append(len(values))
         return {value: PAPERS[value] for value in values if value in PAPERS and value != "W2"}
+
+    def arxiv_papers(self, _identifiers, consume):
+        return consume() or {}
+
+    semantic_scholar_papers = arxiv_papers
 
     def search_titles(self, title, _limit, consume):
         consume()
@@ -100,10 +106,11 @@ def test_inexact_title_returns_candidates():
     assert len(result["ambiguous"][0]["candidates"]) == 2
 
 
-def test_unknown_title_unsupported_page_and_missing_file_are_explained():
+def test_unknown_title_unsupported_page_and_missing_file_are_explained(monkeypatch):
+    monkeypatch.setattr(resolver_module, "read_page", lambda *_: Page(problem="openreview.net does not let programs read this page"))
     reasons = [entry["reason"] for entry in resolve("Nothing like this", "https://openreview.net/forum?id=abc", "gone.csv")["unresolved"]]
     assert reasons[0].startswith("No paper with a similar title")
-    assert "not a supported paper URL" in reasons[1]
+    assert "does not let programs" in reasons[1]
     assert reasons[2] == "File not found"
 
 

@@ -14,13 +14,15 @@ Direction = Literal["backward", "forward", "both"]
 class RunCreate(BaseModel):
     seeds: list[str] = Field(min_length=1)
     # Boolean keyword filter on title + abstract (see topics/keywords.py). Only matching
-    # papers (plus seeds and papers without enough abstract to check) are retained.
+    # papers and the seeds are retained.
     keyword_expression: str = Field(min_length=1, max_length=2000)
     min_year: int = Field(ge=1000, le=3000)
     max_year: int = Field(ge=1000, le=3000)
     direction: Direction = "both"
     depth: int = Field(default=1, ge=1, le=3)
-    # Both limits count retained papers: keyword matches, seeds and unchecked papers.
+    # Papers without a usable abstract go to a separate list, unless the user wants them in the graph.
+    include_unchecked: bool = False
+    # Both limits count the papers in the graph.
     pause_at: int = Field(default=500, ge=0)  # 0 = never pause
     max_papers: int = Field(default=1_000, ge=1, le=10_000)
 

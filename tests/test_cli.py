@@ -29,7 +29,8 @@ def call(capsys, *argv):
 
 def test_run_reports_counts_files_and_a_clean_exit(capsys, tmp_path):
     code, status, err = call(capsys, *BASE)
-    assert (code, status["state"], status["papers_kept"], status["citations"]) == (0, "completed", 5, 4)
+    assert (code, status["state"], status["papers_kept"], status["citations"]) == (0, "completed", 4, 3)
+    assert (status["papers_matched"], status["papers_unchecked"], status["unchecked_are_in_the_graph"]) == (3, 1, False)
     assert status["keyword_counts"] == [{"level": 1, "checked": 5, "matched": 3, "rejected": 1, "unchecked": 1, "found_again": 0, "versions_merged": 0}]
     assert Path(status["folder"]).parent == tmp_path / "citation-grapher-out"
     assert Path(status["files"]["papers.csv"]).is_file()
@@ -41,20 +42,20 @@ def test_text_output_is_readable(capsys):
     argv = [item for item in BASE if item != "--json"]
     code, out, _ = call(capsys, *argv)
     assert code == 0
-    assert "Papers kept: 5 (1 of them seeds)" in out and "3 matched, 1 unchecked, 1 rejected" in out
+    assert "3 papers match the keywords, besides 1 seed. 1 could not be checked" in out and "3 matched, 1 unchecked, 1 rejected" in out
 
 
 def test_pause_continue_to_a_second_pause_then_finish(capsys):
     code, status, _ = call(capsys, *BASE, "--pause-at", "2")
     assert (code, status["state"], status["papers_kept"]) == (3, "paused", 2)
-    assert status["papers_waiting"] == 3
+    assert status["papers_waiting"] == 2
     assert "continue" in status["next"]
     code, error, _ = call(capsys, "resume", "--json")
     assert code == 2 and "paused" in error["error"]
-    code, status, _ = call(capsys, "continue", "--json", "--pause-at", "4")
-    assert (code, status["papers_kept"]) == (3, 4)
+    code, status, _ = call(capsys, "continue", "--json", "--pause-at", "3")
+    assert (code, status["papers_kept"]) == (3, 3)
     code, status, _ = call(capsys, "continue", "--json")
-    assert (code, status["state"], status["papers_kept"]) == (0, "completed", 5)
+    assert (code, status["state"], status["papers_kept"]) == (0, "completed", 4)
 
 
 def test_stop_at_a_pause_keeps_the_results(capsys):
@@ -73,7 +74,7 @@ def test_maximum_gives_the_partial_exit_code(capsys):
 def test_expand_adds_the_next_level(capsys):
     call(capsys, *BASE)
     code, status, _ = call(capsys, "expand", "--json", "--level", "2")
-    assert (code, status["papers_kept"], status["levels_done"]) == (0, 6, 2)
+    assert (code, status["papers_kept"], status["levels_done"]) == (0, 5, 2)
 
 
 def test_failed_run_names_the_seed_and_exits_1(capsys):
@@ -139,4 +140,4 @@ def test_killed_run_is_reported_and_resumes(capsys, tmp_path, kill_signal):
         process.wait(timeout=10)
     assert call(capsys, "status", "--json")[1]["state"] == "interrupted"
     code, status, _ = call(capsys, "resume", "--json")
-    assert (code, status["state"], status["papers_kept"]) == (0, "completed", 5)
+    assert (code, status["state"], status["papers_kept"]) == (0, "completed", 4)

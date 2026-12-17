@@ -97,7 +97,9 @@ def level_counts(status):
 
 
 def found(status):
-    return sum(item["matched"] + item["unchecked"] for item in status["keyword_counts"])
+    """Papers that belong in the graph."""
+    kept = sum(item["matched"] for item in status["keyword_counts"])
+    return kept + (status["papers_unchecked"] if status["unchecked_are_in_the_graph"] else 0)
 
 
 # --- counts ------------------------------------------------------------------------------
@@ -110,7 +112,7 @@ LOOP_LINKS = [("W1", "W2"), ("W1", "W3"), ("W2", "W3"), ("W2", "W4"), ("W1", "W6
 
 
 def test_counts_add_up_and_papers_found_again_are_counted_apart(search):
-    code, status, graph = search(LOOP, LOOP_LINKS, "--level", "2", seeds=("W1", "W2"))
+    code, status, graph = search(LOOP, LOOP_LINKS, "--level", "2", "--include-unchecked", seeds=("W1", "W2"))
     assert code == 0
     # Level 1 finds W3, W4, W5 and W6, and meets both seeds again. Level 2 only meets known papers.
     assert level_counts(status) == [
@@ -125,29 +127,31 @@ def test_counts_add_up_and_papers_found_again_are_counted_apart(search):
 def test_a_seed_is_never_listed_as_rejected(search, tmp_path):
     _, status, _ = search(LOOP, LOOP_LINKS, seeds=("W1", "W2"))
     excluded = json.loads(open(status["files"]["run_metadata.json"]).read())["exclusions"]
-    assert [item["value"] for item in excluded] == ["openalex:W6"]
+    assert [(item["reason"], item["value"]) for item in excluded] == [
+        ("keyword_mismatch", "openalex:W6"), ("no_abstract", "openalex:W4")]
 
 
 def test_found_again_papers_do_not_use_the_maximum(search):
-    code, status, graph = search(LOOP, [*LOOP_LINKS, ("W1", "W4")], "--max-papers", "3", seeds=("W1", "W2"))
+    code, status, graph = search(LOOP, [*LOOP_LINKS, ("W1", "W4")], "--max-papers", "3", "--include-unchecked", seeds=("W1", "W2"))
     assert code == 4 and status["papers_kept"] == 3
     # One of two relevant papers was added; nothing disappears from the account.
     assert status["papers_not_added"] == 1
-    assert status["papers_kept"] == status["seeds"] + found(status) - status["papers_not_added"]
+    counts = status["keyword_counts"][0]
+    assert status["papers_kept"] == status["seeds"] + counts["matched"] + counts["unchecked"] - status["papers_not_added"]
     assert ("W1", "W2") in edges(graph)
     report = open(status["files"]["REPORT.md"]).read()
     assert "found but not added" in report
 
 
 def test_papers_waiting_at_a_pause_are_new_ones(search):
-    code, status, _ = search(LOOP, LOOP_LINKS, "--pause-at", "3", seeds=("W1", "W2"))
+    code, status, _ = search(LOOP, LOOP_LINKS, "--pause-at", "3", "--include-unchecked", seeds=("W1", "W2"))
     assert (code, status["state"], status["papers_kept"], status["papers_waiting"]) == (3, "paused", 3, 2)
     code, status, _ = search(LOOP, LOOP_LINKS, command=["continue"])
     assert code == 0 and status["papers_kept"] == 5 == status["seeds"] + found(status)
 
 
 def test_report_shows_what_each_level_added(search):
-    _, status, _ = search(LOOP, LOOP_LINKS, "--level", "2", seeds=("W1", "W2"))
+    _, status, _ = search(LOOP, LOOP_LINKS, "--level", "2", "--include-unchecked", seeds=("W1", "W2"))
     report = open(status["files"]["REPORT.md"]).read()
     table = report.split("## What each level added")[1]
     assert "| 1 | 4 | 3 | 2 | 3 |" in table and "| 2 | 0 | 0 | 5 | 0 |" in table
@@ -296,8 +300,8 @@ def test_an_abstract_is_taken_from_a_version_that_matches(search):
     for other, expected in ((f"Unlearning. {FILLER}", "matched"), (OFF_TOPIC, "unchecked")):
         papers = [work("W1", "Unlearning one"), work("W2", "A study", abstract=None), work("W3", "A study", abstract=other)]
         _, status, graph = search(papers, [("W2", "W1"), ("W3", "W1")])
-        assert names(graph) == {"W1", "W2"}
-        assert next(item for item in graph["papers"] if item["id"] == "openalex:W2")["status"] == expected
+        assert names(graph) == ({"W1", "W2"} if expected == "matched" else {"W1"})
+        assert [item["id"] for item in graph["unchecked"]] == ([] if expected == "matched" else ["openalex:W2"])
         counts = status["keyword_counts"][0]
         assert (counts["matched"], counts["unchecked"]) == ((1, 0) if expected == "matched" else (0, 1))
 
@@ -453,7 +457,7 @@ def test_signals_and_orders(search, capsys):
         capsys.readouterr()
         main(["papers", "--json", *argv])
         return [item["id"].removeprefix("openalex:") for item in json.loads(capsys.readouterr().out)["papers"]]
-    assert order() == order("--sort", "seed-links") == ["W4", "W3", "W6", "W5", "W1", "W2"]
+    assert order() == order("--sort", "seed-links") == ["W4", "W5", "W3", "W6", "W1", "W2"]
     assert order("--sort", "keyword-match")[:2] == ["W4", "W5"]
     assert order("--sort", "cited-here")[0] == order("--sort", "cited-total")[0] == "W3"
     assert order("--sort", "newest")[:2] == ["W4", "W5"]
@@ -498,8 +502,10 @@ def test_known_list_marks_what_is_new(search, tmp_path, capsys):
     (tmp_path / "more.csv").write_text("Paper Link\nhttps://openalex.org/W3\n")
     code, status, graph = search(RANKED, RANKED_LINKS, "--known", "library.bib", "more.csv", seeds=("W1", "W2"))
     assert code == 0 and owned(graph) == {"W1", "W3", "W4"}
+    missing = status["your_list"].pop("not_in_graph_file")
     assert status["your_list"] == {"entries": 4, "new": 2, "already_yours": 2, "seeds_in_list": 1,
-                                   "not_in_graph": ["Never found"], "unclear": []}
+                                   "not_in_graph": 1, "found_but_left_out": 0, "unclear": [], "unclear_total": 0}
+    assert open(missing).read() == "your_paper,found_but_left_out_because\nNever found,\n"
     assert main(["papers", "--new", "--json"]) == 0
     assert {item["title"] for item in json.loads(capsys.readouterr().out)["papers"]} == {"Famous unlearning", "=Another study"}
     table = {item["paper_id"]: item["you_have_it"] for item in rows(status, "papers.csv")}
@@ -513,7 +519,7 @@ def test_known_list_is_kept_by_later_levels_and_can_be_cleared(search, tmp_path,
     search(LOOP, [("W1", "W3"), ("W3", "W5")])
     assert main(["papers", "--new"]) == 2 and "citation-grapher known" in capsys.readouterr().err
     assert main(["known", "mine.txt", "--json"]) == 0
-    assert json.loads(capsys.readouterr().out)["your_list"]["not_in_graph"] == ["W5"]
+    assert json.loads(capsys.readouterr().out)["your_list"]["not_in_graph"] == 1
     _, status, graph = search(LOOP, [("W1", "W3"), ("W3", "W5")], command=["expand", "--level", "2"])
     assert owned(graph) == {"W5"} and status["your_list"]["new"] == 1
     assert main(["known", "--clear"]) == 0

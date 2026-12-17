@@ -36,6 +36,10 @@ def normalize_text(text: str | None) -> str:
     return _NON_WORD.sub(" ", (text or "").casefold()).strip()
 
 
+def usable_abstract(abstract: str | None, min_words: int) -> bool:
+    return len(normalize_text(abstract).split()) >= min_words
+
+
 @dataclass(frozen=True)
 class Term:
     label: str
@@ -234,6 +238,20 @@ class KeywordExpression:
     def terms(self) -> list[str]:
         return list(self._terms)
 
+    @property
+    def _groups(self) -> tuple[Node, ...]:
+        """The parts that must all hold. A filter without AND is one group."""
+        return self.root.children if self.root.op == "and" else (self.root,)
+
+    @property
+    def group_labels(self) -> list[str]:
+        return [_explain(group) for group in self._groups]
+
+    def missing_groups(self, title: str | None, abstract: str | None) -> list[int]:
+        """Numbers of the groups that a paper does not satisfy. Empty when it passes."""
+        found = set(self.find_terms(title, abstract))
+        return [number for number, group in enumerate(self._groups) if not self._evaluate(group, found)]
+
     def explain(self) -> str:
         return f"Keep papers that mention {_explain(self.root)}"
 
@@ -255,10 +273,15 @@ class KeywordExpression:
                 found[label] = places
         return found
 
+    def matches_title(self, title: str | None) -> bool:
+        """Whether the title alone passes. It has to contain a keyword, so a filter of only NOT never does."""
+        found = {label for label, places in self.find_terms(title, None).items() if places}
+        return bool(found) and self._evaluate(self.root, found)
+
     def match(self, title: str | None, abstract: str | None, min_abstract_words: int = 20) -> KeywordMatch:
         fields = self.find_terms(title, abstract)
         matched_terms = list(fields)
-        if len(normalize_text(abstract).split()) < min_abstract_words:
+        if not usable_abstract(abstract, min_abstract_words):
             return KeywordMatch("unchecked", matched_terms, fields)
         status = "matched" if self._evaluate(self.root, set(fields)) else "rejected"
         return KeywordMatch(status, matched_terms, fields)

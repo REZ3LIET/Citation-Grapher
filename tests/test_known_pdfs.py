@@ -104,7 +104,8 @@ def test_marks_stay_when_the_folder_is_gone(tmp_path, monkeypatch, capsys):
     assert main(["known", "library", "more.txt", "--json"]) == 0
     result = json.loads(capsys.readouterr().out)
     assert result["your_list"]["already_yours"] == 2 and result["files_not_read"] == ["readme.txt"]
-    assert result["your_list"]["not_in_graph"] == ["delta.pdf"]
+    assert result["your_list"]["not_in_graph"] == 1
+    assert "delta.pdf" in open(result["your_list"]["not_in_graph_file"]).read()
     shutil.rmtree(library)
     assert main(["expand", "--level", "2", "--json"]) == 0
     assert json.loads(capsys.readouterr().out)["your_list"]["already_yours"] == 3

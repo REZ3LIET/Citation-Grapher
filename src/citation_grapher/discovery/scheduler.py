@@ -39,7 +39,7 @@ class Candidate:
             key: self.work.raw[key]
             for key in (
                 "bibliography_evidence", "seed_source", "provider", "anthology_id",
-                "resolution_status", "merged_versions",
+                "resolution_status", "merged_versions", "publication",
             )
             if key in self.work.raw
         }

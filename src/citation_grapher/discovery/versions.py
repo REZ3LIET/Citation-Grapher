@@ -59,6 +59,9 @@ def merge_version(work: Work, other: Work) -> bool:
         "arxiv_id": other.arxiv_id, "url": other.url, "year": other.year, "venue": other.venue,
         "citation_count": other.citation_count,
     }]}
+    published = other.raw.get("publication")
+    if published and published["kind"] == "published" and (work.raw.get("publication") or {}).get("kind") != "published":
+        work.raw["publication"] = published
     for name in ("openalex_id", "doi", "arxiv_id", "url", "venue"):
         if getattr(work, name) is None:
             setattr(work, name, getattr(other, name))

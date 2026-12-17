@@ -333,7 +333,7 @@ def test_similar_titles_are_reported_and_not_merged(search):
               work("W4", "Efficiently Scaling LLM Reasoning with Certaindexes", authors=["Someone Else"])]
     _, status, graph = search(papers, [("W2", "W1"), ("W3", "W1"), ("W4", "W1")])
     assert names(graph) == {"W1", "W2", "W3", "W4"}
-    assert graph["possible_duplicates"] == [["openalex:W2", "openalex:W3"]]
+    assert [item["papers"] for item in graph["possible_duplicates"]] == [["openalex:W2", "openalex:W3"]]
     assert "They were not merged" in open(status["files"]["REPORT.md"]).read()
 
 

@@ -26,7 +26,7 @@ Start from one or more papers, follow citations forward and backward, and keep o
 
 If `citation-grapher` is not found, see `references/troubleshooting.md`.
 
-If the user asks about an existing graph, go to step 5. If no paper was given, ask for one first.
+If the user asks about an existing graph, go to step 5. If no paper was given, but a topic was, see "Only a topic" in step 1. If neither was given, ask.
 
 ## Step 0: OpenAlex key (asked once)
 
@@ -69,11 +69,19 @@ citation-grapher resolve https://arxiv.org/abs/1706.03762 --out citation-grapher
 
 Tell the user which papers will be the seeds. If `columns_not_used` names a column that holds IDs, links or titles, say so: it was ignored. More detail: `references/inputs.md`.
 
+**Only a topic.** Write it as a keyword filter (step 2 explains how) and show the filter to the user. Then get suggestions, which cost three to five searches:
+
+```bash
+citation-grapher suggest "(self-correct*) AND (llm, language model)" --from 2025 --to 2026 --json
+```
+
+Show all papers with year, citations, publication status and `why` (well cited, recent, review). Let the user choose, and name the ones that look off topic. Do not choose for them. Pass the `seed` values of the chosen papers to `resolve --out`.
+
 ## Step 2: Ask four questions, together
 
 Skip any that the user already answered.
 
-1. **Keywords.** Read the seed titles and abstracts and offer two or three ready filters, from broad to narrow. The user can also write their own. Example: `(unlearning, attribution) AND ((llm, large language model) NOT (vlm, mllm))`. Commas mean "any of". Include spelling variants and abbreviations. Syntax: `references/keywords.md`.
+1. **Keywords.** Read the seed titles and abstracts and offer two or three ready filters, from broad to narrow. The user can also write their own. Example: `(unlearning, attribution) AND ((llm, large language model) NOT (vlm, mllm))`. Commas mean "any of". Include spelling variants and abbreviations. `validate` lists usual `other_names` for some terms, such as "reasoning model" for LLM: offer them, and say that they widen the search. Syntax: `references/keywords.md`.
 2. **Years.** The earliest and latest year of the papers to find. Seeds are always used, whatever their year (`seed_years`). If the user wants only papers newer than the seeds, suggest `--direction forward`: what the seeds cite is older and would be left out.
 3. **Level.** How many citation steps to follow: 1 (recommended first), 2 or 3. Each level is much larger than the one before, and a run can be expanded later.
 4. **Paper limit.** The number of relevant papers at which to pause and ask. Default 500; 0 never pauses. Papers that fail the keywords are not counted.
@@ -87,17 +95,21 @@ citation-grapher validate "(unlearning) AND (llm, large language model)" --paper
 
 Show the user the `explanation`, how many papers pass (`test.pass` of `test.tested`), which fail, and the groups they lack. `stops_alone` counts the papers that only this group stops: widen that group first, with words from the failed papers. Say how many could not be tested (`no_abstract`, `not_looked_up`). Each title without an ID costs a search, so at most 50 are looked up (`--look-up`). A seed that fails is still used; the user decides whether the filter fits the topic.
 
+Before you ask for the level, find out what it costs. This starts nothing, and its answers are reused by the run:
+
+```bash
+citation-grapher run --seeds citation-grapher-out/seeds.json --keywords "(unlearning) AND (llm, large language model)" --from 2020 --to 2026 --estimate --json
+```
+
+Tell the user the lookups (`estimate.requests`) and the share of today's allowance (`still_to_pay_usd` of `left_today_usd`). `long_lists` shows how many papers of very long lists match the keywords, which hints at the size of the result. If `fits_today` is false, offer fewer seeds, a narrower filter, a key, or waiting a day. Only level 1 can be estimated here. For the next one, use `expand --estimate` when level 1 is done: that number is an upper limit.
+
 ## Step 3: Run
 
 ```bash
 citation-grapher run --seeds citation-grapher-out/seeds.json --keywords "(unlearning) AND (llm, large language model)" --from 2020 --to 2026 --level 1 --pause-at 500 --json
 ```
 
-Level 1 from a few seeds usually takes under a minute. For level 2 or 3, or more than about ten seeds, run the command in the background and check on it:
-
-```bash
-citation-grapher status --json
-```
+Level 1 from a few seeds usually takes under a minute. For level 2 or 3, or more than about ten seeds, run the command in the background and check on it with `citation-grapher status --json`.
 
 Other options: `--direction forward` (only papers that cite the seeds) or `backward` (only papers the seeds cite), `--max-papers` (default 1000, the hard end of a run), `--name`. If the user already mentioned a library or reading list of their own, add `--known my-library.bib` (a list, or a folder of PDFs) to mark what is new to them. Papers without an abstract are looked up in arXiv and Semantic Scholar; those that still have none go to a separate list, are not followed and do not count. Use `--include-unchecked` only if the user wants them in the graph. Answers of the databases are reused for 24 hours, so trying another filter is quick; add `--fresh` only if the user wants the newest papers.
 
@@ -126,10 +138,11 @@ Read `REPORT.md` from `files`. Tell the user, briefly:
 - the papers closest to the seeds and the most-cited ones within the graph, with their years and citation counts, and any pattern you see;
 - `seeds_without_citing_papers`, if any: no database lists a paper that cites these, so follow-up work must be looked for elsewhere, for example in Google Scholar;
 - `seeds_and_the_filter`: seeds that the filter would have left out;
-- what is missing, and how well each seed was searched (the table "How well this was searched", all rows in `coverage.csv`). Both OpenAlex and Semantic Scholar were asked about the seeds. If the user wants to rely on a citation that only one of them reports ("Where the two databases differ"), suggest checking it in the paper;
+- what is missing, and how well each seed was searched (the table "How well this was searched", all rows in `coverage.csv`). For very long lists, only the papers that match the keywords are collected completely. Then the first number counts: "all 829 that match the keywords" is complete, even if "1,129 of 6,389 in all" looks low. A match cannot be found this way if OpenAlex has no abstract of the paper;
+- citations that only one database reports, if the user wants to rely on them ("Where the two databases differ"): suggest checking them in the paper;
 - whether the search is levelling off ("Is the search levelling off?" in the report), with its numbers. If it says "no statement", give the reason instead of judging yourself. "Still finding many new papers" is a reason to suggest more seeds or a higher limit;
-- rejected papers that seem to belong to the topic. The list below starts with those that lack only one keyword group (`missing_groups`). Read their abstracts, then suggest a wider filter if they share a word that it lacks. The report may name such words under "Papers your keywords left out". They are hints: never add them without asking;
-- pairs under "Duplicates" in the report that may be the same paper. The tool does not merge those;
+- rejected papers that seem to belong to the topic. The list below starts with those that lack only one keyword group (`missing_groups`). Read their abstracts, then suggest a wider filter if they share a word that it lacks. The report may name such words under "Papers your keywords left out". They are hints: never add them without asking. "Other names" there says how many papers each name would bring back;
+- pairs under "Duplicates" in the report: the same paper twice, or perhaps one study under two titles. The tool does not merge those. Read both abstracts before you call them the same;
 - the full path of `graph.html`, which opens in any browser without a connection.
 
 ```bash
@@ -137,11 +150,7 @@ citation-grapher papers --rejected --abstracts --limit 15 --json
 citation-grapher papers --unchecked --limit 20 --json
 ```
 
-Offer next steps: a question about the papers, another level, a different filter (a new run), or marking the papers that the user already has (step 5).
-
-```bash
-citation-grapher expand --level 2 --json
-```
+Offer next steps: a question about the papers, another level, narrowing the result (step 5), a different filter (a new run), or marking the papers that the user already has (step 5). For another level, run `citation-grapher expand --level 2 --estimate --json` first, then the same without `--estimate`.
 
 ## Step 5: Answer questions from the graph
 
@@ -161,6 +170,13 @@ citation-grapher path "Negative Preference Optimization" "Large Language Model U
 - `show` gives the abstract, what the paper cites and what cites it. It also finds papers that were left out, and says why. Read abstracts before you describe what a paper does.
 - If a name fits several papers, the command returns `candidates`; use an `id`.
 - The folder also has `papers.csv`, `rejected.csv`, `unchecked.csv`, `coverage.csv`, `citations.csv`, `graph.graphml` and `graph.json` for other tools.
+
+**Too many papers.** Narrow the result with a second filter, instead of a script or a new search. `--save` writes all papers that fit, with the columns of `papers.csv`, and never overwrites a file. `--title-only` is stricter:
+
+```bash
+citation-grapher papers --filter "reasoning, math*" --save citation-grapher-out/reasoning.csv --json
+citation-grapher papers --filter "reasoning, math*" --title-only --limit 20 --json
+```
 
 **Papers the user already has.** Compare the graph with their own lists (`.bib`, `.csv`, `.tsv`, `.json`, `.txt`, `.md`), PDFs or folders of PDFs, then list only what is new. Name everything in one command, because each call replaces the earlier list. Tell them about entries in `unclear`. The answer has only counts; their papers that are not in the graph, with the reason, are in `not_in_graph.csv` (`not_in_graph_file`):
 

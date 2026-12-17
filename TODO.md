@@ -4,18 +4,20 @@ Items here are not available yet. Finished work is in `CHANGELOG.md`.
 
 ## Next up
 
+- [ ] Repeat two searches live with the version of changelog steps 35 to 40, when the
+  OpenAlex allowance is back: the self-correction search (compare matches, coverage and
+  the estimate) and the search in the README (numbers and pictures are from before).
 - [ ] Try `/citation-grapher` in real Claude Code sessions and adjust `SKILL.md`
   where the agent hesitates or skips a step.
 - [ ] Test the skill in Codex (`citation-grapher install --platform codex`), then in
   other agents.
-- [ ] Review the default of 300 citing papers from OpenAlex per paper. The other cap
-  is 600, and three more pages cost little.
 
 ## Coverage (next plan)
 
 - Add papers from an OpenAlex keyword search to those found through citations, and
-  mark how each paper was found. The sample filter has 6,406 matches, and a search
-  costs ten times as much as a citation lookup, so it needs its own limit.
+  mark how each paper was found. `suggest` does this only for starting papers. The
+  sample filter has 6,406 matches, and a search costs ten times as much as a citation
+  lookup, so it needs its own limit.
 - Report when a search levels off across keyword searches, too. The report covers
   citation levels now.
 - Find other versions of the seeds before the search starts.

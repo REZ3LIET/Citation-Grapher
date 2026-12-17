@@ -10,9 +10,10 @@ import time
 from datetime import date
 from pathlib import Path
 
+import httpx
 from pydantic import SecretStr, ValidationError
 
-from . import __version__, install, query
+from . import __version__, estimate, install, query
 from .core import key, known, runs
 from .core.config import Settings
 from .core.runner import DiscoveryRunner, loads
@@ -21,11 +22,13 @@ from .core.store import RunBusy, RunStore, StoreError
 from .core.workspace import Workspace
 from .filter_test import try_filter
 from .inputs import is_identifier, resolve_inputs
-from .inputs.resolver import add_abstracts
-from .providers import cache
+from .inputs.resolver import BATCH_FROM, InputResolver, add_abstracts
+from .inputs.topic import TopicError, suggest_papers
+from .providers import ProviderRateLimited, cache
 from .render import render_run
 from .render.report import count, md
 from .schemas import RunCreate
+from .suggest import other_names
 from .topics import KeywordExpressionError, parse_expression
 from .topics.keywords import usable_abstract
 
@@ -233,6 +236,22 @@ def cmd_resolve(args) -> int:
     return NEEDS_ANSWER if result["ambiguous"] or result["unresolved"] else 0
 
 
+def cmd_suggest(args) -> int:
+    try:
+        expression = parse_expression(args.topic)
+        result = suggest_papers(expression, (args.year_from, args.year_to), online_settings(args), args.fresh)
+    except (KeywordExpressionError, TopicError) as exc:
+        raise UsageError(str(exc)) from exc
+    result = {"topic": expression.explain().replace("Keep papers", "Papers"), **result,
+              "note": "Suggestions only. Choose with the user, then pass the `seed` values to `resolve --out`."}
+    emit(args, result, "\n".join([
+        f"{result['topic']}: {count(len(result['papers']), 'suggestion')}",
+        *[f"- {paper['title']} ({paper['year']}, cited by {paper['citations']}, {paper['publication']}; {', '.join(paper['why'])}) [{paper['seed']}]"
+          for paper in result["papers"]],
+        *([f"Not answered: {', '.join(result['not_answered'])}"] if result["not_answered"] else [])]))
+    return 0 if result["papers"] else NEEDS_ANSWER
+
+
 def collect_seeds(args, settings: Settings) -> tuple[list[str], str]:
     """Seed IDs for a run and a label for its folder. Unclear inputs stop here instead of being dropped."""
     seeds, labels, others = [], [], []
@@ -268,6 +287,48 @@ def read_own_papers(values: list[str]) -> tuple[list[dict], list[str]]:
     return entries, not_read
 
 
+def _allowance(cost: estimate.Cost, settings: Settings, spent: estimate.Cost | None = None) -> dict:
+    """The estimate beside what is left of today's allowance."""
+    left = key.check(settings).get("left_today_usd")
+    to_come = max(0.0, round(cost.dollars - (spent.dollars if spent else 0), 4))
+    return {**cost.as_dict(), "still_to_pay_usd": to_come, "left_today_usd": left,
+            "fits_today": None if left is None else to_come <= left}
+
+
+def estimate_text(result: dict) -> str:
+    cost = result["estimate"]
+    text = f"{'At most' if result['upper_limit'] else 'About'} {cost['requests']} lookups for level {result['level']}, ${cost['usd']:.4f} of the OpenAlex allowance"
+    if cost["left_today_usd"] is not None:
+        text += f" (${cost['left_today_usd']:.4f} left today{'' if cost['fits_today'] else ', which is not enough'})"
+    lines = [text + "."]
+    lines += [f"  {item['title']}: cited by {item['citing_papers']} papers of these years, {item['match_the_keywords']} of them match the keywords"
+              for item in result.get("long_lists", [])]
+    return "\n".join([*lines, result["note"]])
+
+
+def estimate_run(args, settings: Settings, payload: RunCreate) -> int:
+    """`run --estimate`: ask the first questions of the search, and start nothing."""
+    resolver = InputResolver(settings, fresh=args.fresh)
+    try:
+        together = resolver.client.resolve_many(payload.seeds, resolver._consume) if len(payload.seeds) >= BATCH_FROM else {}
+        works = [work for seed in payload.seeds if (work := together.get(seed) or resolver.by_identifier(seed)[0])]
+        cost, spent = estimate.first_level(resolver.client, works, parse_expression(payload.keyword_expression),
+                                           (payload.min_year, payload.max_year), payload.direction, settings)
+    except (httpx.HTTPError, ProviderRateLimited) as exc:
+        raise UsageError("OpenAlex does not answer now, or today's allowance is used up, so no estimate is possible "
+                         f"({type(exc).__name__})") from exc
+    finally:
+        resolver.close()
+    note_text = "The answers to these questions are reused if you start the search within a day."
+    if payload.depth > 1:
+        note_text += (f" Only level 1 can be estimated now. Run it alone first, then `expand --level {payload.depth} --estimate` "
+                      "shows the rest.")
+    result = {"estimate": _allowance(cost, settings, spent), "level": 1, "upper_limit": False, "seeds": len(works),
+              "long_lists": cost.long_lists, "note": note_text}
+    emit(args, result, estimate_text(result))
+    return 0
+
+
 def cmd_run(args) -> int:
     settings = online_settings(args)
     seeds, label = collect_seeds(args, settings)
@@ -284,6 +345,8 @@ def cmd_run(args) -> int:
             item["msg"].removeprefix("Value error, ") if item["type"] == "value_error"
             else f"{'.'.join(map(str, item['loc']))}: {item['msg']}" for item in exc.errors()
         )) from exc
+    if args.estimate:
+        return estimate_run(args, settings, payload)
     own_list = read_own_papers(args.known)[0] if args.known else None
     workspace = Workspace(settings.runs_dir)
     store = workspace.new_run(label, args.name)
@@ -311,6 +374,20 @@ def cmd_continue(args) -> int:
 
 
 def cmd_expand(args) -> int:
+    if args.estimate:
+        settings = online_settings(args)
+        store = Workspace(settings.runs_dir).open(args.run)
+        with store.sessions() as session:
+            works, config = runs.next_frontier(session, store.run(session), args.level)
+        expression = parse_expression(config["keyword_expression"]) if config.get("keyword_expression") else None
+        cost = estimate.next_level(works, expression, config["direction"], settings)
+        level = config["depth"] + 1
+        result = {"estimate": _allowance(cost, settings), "level": level, "upper_limit": True, "papers_to_follow": len(works),
+                  "note": f"{len(works)} papers would be followed. The real number is usually lower, because the known totals "
+                          "include papers of other years."
+                          + (f" Level {args.level} can be estimated after level {level}." if args.level > level else "")}
+        emit(args, result, estimate_text(result))
+        return 0
     return change_and_execute(args, lambda session, run: runs.expand_run(session, run, args.level))
 
 
@@ -377,6 +454,10 @@ def left_out_line(paper: dict) -> str:
 
 
 def cmd_papers(args) -> int:
+    if (args.rejected or args.unchecked) and (args.filter or args.save):
+        raise UsageError("--filter and --save work on the papers in the graph. The left-out papers are in rejected.csv and unchecked.csv")
+    if args.title_only and not args.filter:
+        raise UsageError("--title-only belongs to --filter")
     if args.rejected:
         if args.keyword or args.seed or args.level is not None or args.unchecked is not None or args.sort or args.new or args.no_preprints:
             raise UsageError("--rejected works only with --text, --from, --to, --abstracts and --limit")
@@ -404,8 +485,10 @@ def cmd_papers(args) -> int:
         year_to=args.year_to, level=args.level, seed=args.seed, unchecked=args.unchecked, new=args.new,
         preprints=not args.no_preprints,
         sort=args.sort or query.DEFAULT_SORT, limit=args.limit,
+        narrow=args.filter, title_only=args.title_only, save=Path(args.save) if args.save else None,
     )
     emit(args, result, "\n".join([f"{result['total']} papers, {result['shown']} shown",
+                                  *([f"All of them are saved in {result['saved']}"] if args.save else []),
                                   *[f"- {paper_line(paper)}" for paper in result["papers"]]]))
     return 0
 
@@ -586,10 +669,13 @@ def cmd_validate(args) -> int:
         emit(args, {"valid": False, "error": exc.message, "position": exc.position},
              f"Not valid: {exc}")
         return BAD_INPUT
-    result = {"valid": True, "expression": expression.source, "terms": expression.terms, "explanation": expression.explain()}
+    result = {"valid": True, "expression": expression.source, "terms": expression.terms, "explanation": expression.explain(),
+              "other_names": [{"group": item["group"], "names": item["names"]} for item in other_names(expression)]}
     if args.papers:
         result["test"] = test_filter(args, expression)
-    emit(args, result, "\n".join([f"Valid: {expression.explain()}", *filter_test_text(result.get("test"))]))
+    emit(args, result, "\n".join([f"Valid: {expression.explain()}",
+                                 *[f"Other names to consider for {item['group']}: {', '.join(item['names'])}" for item in result["other_names"]],
+                                 *filter_test_text(result.get("test"))]))
     return 0
 
 
@@ -686,6 +772,13 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_argument("--append", action="store_true", help="add to the seeds file instead of replacing it")
     sub.add_argument("--fresh", action="store_true", help=FRESH)
 
+    sub = command("suggest", cmd_suggest, "suggest starting papers for a topic; nothing is started")
+    sub.add_argument("topic", metavar="FILTER", help="the topic as a keyword filter, e.g. '(self-correct*) AND (llm)'")
+    sub.add_argument("--from", dest="year_from", type=int, default=date.today().year - 1, metavar="YEAR",
+                     help="years that count as recent (default: last year and this year)")
+    sub.add_argument("--to", dest="year_to", type=int, default=date.today().year, metavar="YEAR")
+    sub.add_argument("--fresh", action="store_true", help=FRESH)
+
     sub = command("run", cmd_run, "start a run and work on it until it ends or pauses")
     sub.add_argument("--seeds", nargs="+", required=True, metavar="SEED",
                      help="seeds file from `resolve --out`, or anything `resolve` accepts")
@@ -704,6 +797,7 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_argument("--include-unchecked", action="store_true",
                      help="keep papers without an abstract in the graph, and follow their citations")
     sub.add_argument("--name", help="folder name for the run")
+    sub.add_argument("--estimate", action="store_true", help="only say what level 1 will cost, and start nothing")
     sub.add_argument("--fresh", action="store_true", help=FRESH)
 
     sub = command("status", cmd_status, "show where a run stands", one_run)
@@ -713,11 +807,15 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_argument("--pause-at", type=_limit, metavar="N", help="pause again at N papers (default: do not pause again)")
     sub = command("expand", cmd_expand, "follow citations one or more levels further", one_run)
     sub.add_argument("--level", type=int, choices=(2, 3), required=True)
+    sub.add_argument("--estimate", action="store_true", help="only say what the next level would cost at most")
     command("stop", cmd_stop, "end a run and keep what it found", one_run)
 
     sub = command("papers", cmd_papers, "list papers of a finished run", one_run)
     sub.add_argument("--text", help="words in the title, authors or abstract")
     sub.add_argument("--keyword", action="append", help="only papers with this keyword; repeat to require several")
+    sub.add_argument("--filter", metavar="EXPRESSION", help="narrow the result with a second keyword filter, without a new search")
+    sub.add_argument("--title-only", action="store_true", help="with --filter: look at titles only")
+    sub.add_argument("--save", metavar="FILE.csv", help="save all papers of this list, with the columns of papers.csv")
     sub.add_argument("--from", dest="year_from", type=int, metavar="YEAR")
     sub.add_argument("--to", dest="year_to", type=int, metavar="YEAR")
     sub.add_argument("--level", type=int, choices=(0, 1, 2, 3), help="0 = seeds")

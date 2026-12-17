@@ -595,6 +595,73 @@ The search from the report was repeated live, with the same settings:
 the same papers and citations (854 and 3,993; 731 and 1,247). The graph page was opened in light and dark: the
 checkbox and every sort order work, without script errors or network requests.
 
+### Step 35 — Publication status and duplicates corrected (2026-12-17)
+
+**Why:** a second agent report, from a search on self-correction. One paper was listed twice, one study had two
+titles, and ICML papers were marked as preprints.
+
+- A named venue now counts more than an arXiv DOI. Step 33 had this the wrong way round, so 12 ICML papers were
+  called preprints. DOIs and sites of proceedings publishers count as published, too. Papers without a named
+  venue are looked up at Semantic Scholar, not only preprints.
+- Authors match with initials, accents and hyphens ("A. M. Brilliant", "Andrew Michael Brilliant"). Versions of
+  one preprint with a DOI each (`.v3`, `/v1`) are one paper, even if the title changed.
+- The report lists the same titles that were not merged, and pairs with a shared author and very similar abstracts
+  ("may be the same study under two titles").
+- `graph.json` has format 6 for steps 35 to 39.
+
+**Tests:** new `test_same_paper.py`. **Gate:** 494 passed. In the saved search, `render` alone corrects 13 preprints
+and 7 unknown papers, and lists exactly the two reported pairs.
+
+### Step 36 — Long citation lists asked for matching papers (2026-12-17)
+
+**Why:** for *Self-Refine*, the search read the 600 best of 6,389 citing papers and rejected most of them. OpenAlex
+can list only the citing papers that fit the keywords: 829.
+
+- Up to about 1,300 citing papers, the rest of the list is read. Ten ordinary pages cost as much as one page with
+  keywords, and nothing is left out.
+- Above that, OpenAlex is asked for the papers that match: up to 1,000 for a seed and 300 for other papers. The
+  question may be too wide, never too narrow (no `NOT`, plurals added), and every paper is still checked here.
+- From Semantic Scholar's list, matching papers come first.
+- The report gives both numbers. A list whose matching papers were all collected is no longer "cut off", and
+  levelling off uses the matching part.
+- A filter that OpenAlex refuses, an allowance that runs out, and a failed page keep what was found, and are reported.
+
+**Tests:** new `test_long_lists.py`. **Gate:** 516 passed.
+
+### Step 37 — Costs estimated before a search (2026-12-17)
+
+- `run --estimate` asks the first questions of the search and starts nothing. Their answers are reused if the search
+  follows. It names the long lists and how many of their papers match.
+- `expand --estimate` gives an upper limit for the next level. Before level 1 is done, deeper levels cannot be estimated.
+
+**Tests:** new `test_estimate.py`: the estimate is within 20% of real use for lists of 0 to 6,000 papers.
+**Gate:** 526 passed.
+
+### Step 38 — Filters (2026-12-17)
+
+- "reasoning model" can be suggested: "model" counts as part of a name. `validate` and the report offer usual other
+  names for language models, with the number of left-out papers that each would bring back. They are never added.
+- `papers --filter`, `--title-only` and `--save` narrow a finished search and write a CSV file, without requests.
+- Unchecked papers are sorted by the keyword groups and typical words in their titles.
+
+**Tests:** new `test_narrow.py`. On a saved search with 388 matches, the filter `reasoning, math*` leaves 250, or 103 by
+title only.
+
+### Step 39 — Start from a topic (2026-12-17)
+
+- New command `suggest`: about 15 starting papers for a filter (best cited, recent, reviews). The user chooses.
+
+**Tests:** new `test_topic.py`. Live: 3 searches ($0.003) gave 15 papers for "self-correction, 2025 to 2026".
+
+### Step 40 — Skill and documentation for steps 35 to 39 (2026-12-17)
+
+- Skill, its references, README (with new pictures), `DOCUMENTATION.md`, `CLAUDE.md` and `TODO.md` updated.
+- The graph page described its default order wrongly for one seed ("most cited here"). Keywords in the title come first.
+- The grid no longer counts a seed as "not fully searched" if all papers that match the keywords were collected.
+
+**Gate:** 548 passed.
+**Still open:** a full live search with the new version. The free OpenAlex allowance of the day was used up.
+
 ## simplify_search
 
 Goal of this branch:

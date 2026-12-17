@@ -11,7 +11,8 @@ import networkx as nx
 from .links import Links
 from .providers.openalex import normalized_text
 from .ranking import DEFAULT_SORT, SORT_KEYS, ranked
-from .render.graph_json import FORMAT, KIND
+from .render.graph_json import ALL_MATCHES, FORMAT, KIND
+from .render.tables import write_papers
 from .topics import KeywordExpressionError, parse_expression
 
 
@@ -70,13 +71,23 @@ def find(graph: dict, text: str) -> dict:
 
 
 def papers(graph: dict, *, text=None, keywords=(), year_from=None, year_to=None, level=None,
-           seed=None, unchecked=None, new=False, preprints=True, sort=DEFAULT_SORT, limit=20) -> dict:
+           seed=None, unchecked=None, new=False, preprints=True, sort=DEFAULT_SORT, limit=20,
+           narrow: str | None = None, title_only: bool = False, save: Path | None = None) -> dict:
+    """`narrow` is a second filter on top of the search's own. `save` gets every paper, not only those shown."""
     if new and graph["your_list"] is None:
         raise QueryError("No list of your papers is saved for this run. Add one with `citation-grapher known LIST`.")
     known = {keyword.casefold() for paper in graph["papers"] for keyword in paper["keywords"]}
     for keyword in keywords:
         if keyword.casefold() not in known:
             raise QueryError(f"No paper has the keyword {keyword!r}", known_keywords=sorted(known))
+    try:
+        second = parse_expression(narrow) if narrow else None
+    except KeywordExpressionError as exc:
+        raise QueryError(f"The filter is not valid: {exc}") from exc
+    if save and save.exists():
+        raise QueryError(f"{save} exists already. Choose another name.")
+    if save and save.suffix.lower() != ".csv":
+        raise QueryError("The list is saved as CSV, so the name has to end with .csv")
     seed_id = find(graph, seed)["id"] if seed else None
     wanted = normalized_text(text) if text else None
     chosen = []
@@ -90,13 +101,20 @@ def papers(graph: dict, *, text=None, keywords=(), year_from=None, year_to=None,
                 or (not preprints and paper["publication"] == "preprint")
                 or (seed_id and seed_id not in paper["from_seeds"])
                 or (unchecked is not None and (paper["status"] == "unchecked") != unchecked)
+                or (second and not (second.matches_title(paper["title"]) if title_only
+                                    else second.match(paper["title"], paper["abstract"], 0).status == "matched"))
                 or (wanted and wanted not in normalized_text(
                     f"{paper['title']} {' '.join(paper['authors'])} {paper['abstract'] or ''}"))):
             continue
         chosen.append(paper)
     chosen = ranked(chosen, sort)
     shown = chosen[:limit] if limit else chosen
-    return {"total": len(chosen), "shown": len(shown), "papers": [card(paper) for paper in shown]}
+    if save:
+        save.parent.mkdir(parents=True, exist_ok=True)
+        write_papers(save, chosen)
+    return {"total": len(chosen), "seeds": sum(paper["seed"] for paper in chosen), "shown": len(shown),
+            **({"filter": second.explain(), "title_only": title_only} if second else {}),
+            **({"saved": str(save.resolve())} if save else {}), "papers": [card(paper) for paper in shown]}
 
 
 def _left_out_card(graph: dict, item: dict) -> dict:
@@ -220,7 +238,7 @@ def grid(graph: dict, row_texts: list[str], column_texts: list[str], limit: int 
         "papers": len(kept), "in_no_cell": len(outside), "in_no_cell_top": short(outside),
         "judged_by_title_only": sum(not paper["abstract"] for paper, _, _ in kept),
         "rejected_titles_compared": len(left_out), "rejected_without_title": len(by_keywords) - len(left_out),
-        "seeds_not_fully_searched": sum(side["note"] is not None for side in followed), "seeds": len(followed),
+        "seeds_not_fully_searched": sum(side["note"] not in (None, ALL_MATCHES) for side in followed), "seeds": len(followed),
     }
 
 

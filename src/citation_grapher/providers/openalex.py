@@ -26,6 +26,8 @@ SEMANTIC_SCHOLAR_PAGE = 1000
 SEMANTIC_SCHOLAR_BATCH = 500
 # Without a key, all of its users share one limit, and the first try is often refused.
 SEMANTIC_SCHOLAR_SECONDS_BETWEEN = 1.0
+# Without a key, OpenAlex accepts one search per second if it has more than five AND or OR.
+SEARCH_SECONDS_BETWEEN = 1.1
 SEMANTIC_SCHOLAR_RETRY_SECONDS = 2.0
 # All that parse_work() reads. A list answer with only these fields is about a third smaller.
 WORK_FIELDS = ("id,doi,ids,title,authorships,publication_year,primary_location,abstract_inverted_index,"
@@ -246,7 +248,8 @@ def parse_work(payload: dict, resolution_method: str | None = None) -> Work:
         url=primary.get("landing_page_url") or (f"https://doi.org/{doi}" if doi else payload.get("id")),
         citation_count=payload.get("cited_by_count"),
         referenced_works=[_short_openalex_id(item) for item in payload.get("referenced_works") or []],
-        raw={**payload, "publication": publication(doi, source.get("display_name"), payload.get("type"), source.get("type"))},
+        raw={**payload, "publication": publication(
+            doi, source.get("display_name"), payload.get("type"), source.get("type"), primary.get("landing_page_url"))},
         resolution_method=resolution_method,
     )
 
@@ -282,7 +285,7 @@ def parse_semantic_scholar_work(payload: dict) -> Work:
         raw={
             "provider": "semantic_scholar",
             "semantic_scholar_id": payload.get("paperId"),
-            "publication": publication(doi, payload.get("venue")),
+            "publication": publication(doi, payload.get("venue"), url=url),
         },
         resolution_method="citation_edge:semantic_scholar",
     )
@@ -301,7 +304,7 @@ class OpenAlexClient:
         self.api_key = api_key  # a pydantic SecretStr, so it cannot be printed by accident
         self.base_url = base_url.rstrip("/")
         self.cache = cache  # an AnswerCache, or None
-        self._last_shared = float("-inf")
+        self._last_shared = self._last_search = float("-inf")
         self._looked_up: dict[str, Work | None] = {}
         self.answer_was_saved = False  # whether the last answer came from there
         self.client = httpx.Client(
@@ -520,6 +523,23 @@ class OpenAlexClient:
         payload = self._get("/works", {"filter": f"title.search:{words}", "select": WORK_FIELDS, "per-page": limit}, consume_request)
         return [parse_work(item, "title_search:openalex") for item in payload.get("results") or []]
 
+    def search_works(self, filters: list[str], limit: int, consume_request) -> list[Work]:
+        """The best-cited papers for these OpenAlex filters, such as `title.search.exact:...`."""
+        payload = self._get("/works", {
+            "filter": ",".join(filters), "sort": "cited_by_count:desc", "select": WORK_FIELDS, "per-page": limit, "page": 1,
+        }, self._paced(consume_request))
+        return [parse_work(item, "topic_search:openalex") for item in payload.get("results") or []]
+
+    def _paced(self, consume_request):
+        """For searches. The waiting is only done before a real request."""
+        def paced() -> None:
+            wait = self._last_search + SEARCH_SECONDS_BETWEEN - time.monotonic()
+            if wait > 0:
+                self.sleeper(wait)
+            self._last_search = time.monotonic()
+            consume_request()
+        return paced
+
     def backward(self, work: Work, limit: int, consume_request) -> tuple[list[Work], dict]:
         if not work.referenced_works and work.arxiv_id:
             return self._backward_from_arxiv(work, limit, consume_request)
@@ -724,41 +744,10 @@ class OpenAlexClient:
         candidate_limit: int,
         consume_request,
     ) -> tuple[list[Work], dict]:
-        # Without an API key OpenAlex serves numbered pages (up to 10,000 results) and refuses
-        # `cursor` after the first page.
-        works: list[Work] = []
-        pages = 0
-        known_total = None
-        more = True
-        failure = None
-        reuse = True
         per_page = min(100, candidate_limit)
-        while more and pages < max_pages and len(works) < candidate_limit:
-            try:
-                payload = self._get(
-                    "/works",
-                    {
-                        "filter": f"cites:{'|'.join(work.openalex_ids)},from_publication_date:{min_year}-01-01,to_publication_date:{max_year}-12-31",
-                        # A long list is cut off at the page budget, so start with the best-cited.
-                        "sort": "cited_by_count:desc",
-                        "select": WORK_FIELDS,
-                        "per-page": per_page,
-                        "page": pages + 1,
-                    },
-                    consume_request, reuse=reuse,
-                )
-            except (httpx.HTTPError, ProviderRateLimited) as exc:
-                if not works:
-                    raise
-                failure = type(exc).__name__  # keep the pages that did arrive
-                break
-            pages += 1
-            # After a new page, a saved one could repeat papers or miss some, because the order changes.
-            reuse = self.answer_was_saved
-            results = payload.get("results") or []
-            known_total = (payload.get("meta") or {}).get("count", known_total)
-            works.extend(parse_work(item) for item in results)
-            more = len(results) == per_page and (known_total is None or pages * per_page < known_total)
+        works, known_total, pages, failure = self._citing_pages(
+            work, min_year, max_year, range(1, max_pages + 1), candidate_limit, per_page, None, True, consume_request)
+        more = bool(failure) or known_total is None or pages * per_page < known_total
         capped = more or len(works) > candidate_limit
         report = {
             "provider": "openalex",
@@ -771,6 +760,74 @@ class OpenAlexClient:
         if failure:
             report["error_type"] = failure
         return works[:candidate_limit], report
+
+    def _citing_pages(
+        self, work: Work, min_year: int, max_year: int, numbers: range, limit: int, per_page: int, search: str | None,
+        reuse: bool, consume_request,
+    ) -> tuple[list[Work], int | None, int, str | None]:
+        """Papers on these pages of the citing papers, best cited first: (papers, total, pages read, failure)."""
+        # Without an API key OpenAlex serves numbered pages (up to 10,000 results) and refuses
+        # `cursor` after the first page.
+        works: list[Work] = []
+        pages, known_total = 0, None
+        filters = [f"cites:{'|'.join(work.openalex_ids)}", f"from_publication_date:{min_year}-01-01",
+                   f"to_publication_date:{max_year}-12-31"]
+        if search:
+            filters.append(f"title_and_abstract.search.exact:{search}")
+        for number in numbers:
+            if len(works) >= limit:
+                break
+            try:
+                payload = self._get(
+                    "/works",
+                    {
+                        "filter": ",".join(filters),
+                        # A long list is cut off at the page budget, so start with the best-cited.
+                        "sort": "cited_by_count:desc",
+                        "select": WORK_FIELDS,
+                        "per-page": per_page,
+                        "page": number,
+                    },
+                    consume_request, reuse=reuse,
+                )
+            except (httpx.HTTPError, ProviderRateLimited) as exc:
+                if not works:
+                    raise
+                return works, known_total, pages, type(exc).__name__  # keep the pages that did arrive
+            pages += 1
+            # After a new page, a saved one could repeat papers or miss some, because the order changes.
+            reuse = self.answer_was_saved
+            results = payload.get("results") or []
+            known_total = (payload.get("meta") or {}).get("count", known_total)
+            works.extend(parse_work(item) for item in results)
+            if len(results) < per_page or (known_total is not None and number * per_page >= known_total):
+                break
+        return works, known_total, pages, None
+
+    def more_citing(
+        self, work: Work, min_year: int, max_year: int, numbers: range, search: str | None, consume_request,
+    ) -> tuple[list[Work], dict]:
+        """Further pages of the citing papers, or with `search` the pages of those that contain the keywords.
+
+        Whatever goes wrong is in the report, because the papers found so far stay useful.
+        """
+        reason = None
+        works, known_total, pages = [], None, 0
+        try:
+            works, known_total, pages, failure = self._citing_pages(
+                work, min_year, max_year, numbers, 10_000, 100, search, True if search else self.answer_was_saved,
+                self._paced(consume_request) if search else consume_request)
+            reason = "later_page_failed" if failure else None
+        except ProviderBudgetExceeded:
+            reason = "run_request_budget"
+        except ProviderRateLimited as exc:
+            reason = "provider_daily_budget" if exc.daily_budget_exhausted else "provider_rate_limited"
+        except httpx.HTTPStatusError as exc:
+            reason = "filter_refused" if search and exc.response.status_code in {400, 414} else type(exc).__name__
+        except (httpx.HTTPError, ValueError) as exc:
+            reason = type(exc).__name__
+        complete = reason is None and known_total is not None and (numbers.start - 1 + pages) * 100 >= known_total
+        return works, {"known_total": known_total, "pages": pages, "complete": complete, "reason": reason}
 
     def _forward_semantic_scholar(
         self,

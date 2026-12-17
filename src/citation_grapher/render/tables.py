@@ -34,6 +34,23 @@ def _databases(value: dict | None) -> list:
             value["only_openalex"], value["only_semantic_scholar"]]
 
 
+PAPER_COLUMNS = [
+    "title", "authors", "year", "citations_total", "citations_in_graph", "seed_links", "you_have_it", "is_seed", "level",
+    "status", "keywords", "title_keywords", "title_matches_filter", "publication", "published_in", "venue", "doi", "url", "paper_id",
+    "other_versions", "cites_in_graph", "directions", "reached_from_seeds", "abstract",
+]
+
+
+def write_papers(path: Path, papers: list[dict]) -> None:
+    _write(path, PAPER_COLUMNS, [[
+        paper["title"], paper["authors"], paper["year"], paper["cited_total"], paper["cited_in_graph"],
+        paper["seed_links"], paper["known"], paper["seed"], paper["level"], paper["status"], paper["keywords"],
+        paper["title_keywords"], paper["title_matches"], paper["publication"], paper["published_in"], paper["venue"], paper["doi"],
+        paper["url"], paper["id"], [version["canonical_id"] for version in paper["versions"]], paper["cites_in_graph"],
+        paper["directions"], paper["from_seeds"], paper["abstract"],
+    ] for paper in papers])
+
+
 def write_tables(run_dir: Path, graph: dict) -> None:
     missing = (graph["your_list"] or {}).get("missing_why")
     if missing:
@@ -41,17 +58,7 @@ def write_tables(run_dir: Path, graph: dict) -> None:
                [[item["entry"], item["left_out_because"]] for item in missing])
     else:
         (run_dir / "not_in_graph.csv").unlink(missing_ok=True)
-    _write(run_dir / "papers.csv", [
-        "title", "authors", "year", "citations_total", "citations_in_graph", "seed_links", "you_have_it", "is_seed", "level",
-        "status", "keywords", "title_keywords", "title_matches_filter", "publication", "published_in", "venue", "doi", "url", "paper_id",
-        "other_versions", "cites_in_graph", "directions", "reached_from_seeds", "abstract",
-    ], [[
-        paper["title"], paper["authors"], paper["year"], paper["cited_total"], paper["cited_in_graph"],
-        paper["seed_links"], paper["known"], paper["seed"], paper["level"], paper["status"], paper["keywords"],
-        paper["title_keywords"], paper["title_matches"], paper["publication"], paper["published_in"], paper["venue"], paper["doi"], paper["url"], paper["id"],
-        [version["canonical_id"] for version in paper["versions"]], paper["cites_in_graph"], paper["directions"],
-        paper["from_seeds"], paper["abstract"],
-    ] for paper in ranked(graph["papers"])])
+    write_papers(run_dir / "papers.csv", ranked(graph["papers"]))
     for name in ("unchecked", "rejected"):
         _write(run_dir / f"{name}.csv", [
             "title", "authors", "year", "citations_total", "seed_links", "links", "reason", "missing_keyword_groups", "level",
@@ -63,10 +70,13 @@ def write_tables(run_dir: Path, graph: dict) -> None:
         ] for item in graph[name]])
     _write(run_dir / "coverage.csv", [
         "title", "paper_id", "is_seed", "level", "citing_papers_collected", "citing_papers_known", "citing_papers_note",
+        "citing_matches_collected", "citing_matches_known",
         "references_collected", "references_known", "references_note",
         "citing_openalex", "citing_semantic_scholar", "citing_in_both", "citing_only_openalex", "citing_only_semantic_scholar",
     ], [[
         item["title"], item["id"], item["seed"], item["level"],
-        *(item[side][key] if item[side] else None for side in ("citing", "references") for key in ("collected", "known", "note")),
+        *(item["citing"][key] if item["citing"] else None for key in ("collected", "known", "note")),
+        *(((item["citing"] or {}).get("matching") or {}).get(key) for key in ("collected", "known")),
+        *(item["references"][key] if item["references"] else None for key in ("collected", "known", "note")),
         *_databases(item["databases"]),
     ] for item in graph["coverage"]])

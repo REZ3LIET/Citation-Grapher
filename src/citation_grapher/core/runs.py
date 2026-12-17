@@ -8,9 +8,10 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from ..models import PaperRecord, RunRecord
+from ..providers import Work
 from ..schemas import RunCreate, RunSummary
 from .config import Settings
-from .runner import dumps, loads
+from .runner import dumps, loads, work_from_paper
 
 
 MAX_LEVEL = 3
@@ -89,7 +90,7 @@ def continue_run(session: Session, run: RunRecord, pause_at: int | None = None) 
     return run
 
 
-def expand_run(session: Session, run: RunRecord, target_level: int) -> RunRecord:
+def _check_expansion(run: RunRecord, target_level: int) -> tuple[dict, dict]:
     if not 2 <= target_level <= MAX_LEVEL:
         raise RunStateError(f"Level must be between 2 and {MAX_LEVEL}")
     if run.phase not in {"completed", "completed_partial"}:
@@ -103,6 +104,19 @@ def expand_run(session: Session, run: RunRecord, target_level: int) -> RunRecord
         raise RunStateError("This partial run stopped before a complete level boundary")
     if not checkpoint.get("frontier"):
         raise RunStateError("The completed level has no papers to expand")
+    return config, checkpoint
+
+
+def next_frontier(session: Session, run: RunRecord, target_level: int) -> tuple[list[Work], dict]:
+    """The papers whose citations expand_run() would follow first, and the run's settings. Changes nothing."""
+    config, checkpoint = _check_expansion(run, target_level)
+    papers = session.scalars(select(PaperRecord).where(
+        PaperRecord.run_id == run.id, PaperRecord.canonical_id.in_(checkpoint["frontier"]))).all()
+    return [work_from_paper(paper) for paper in papers], config
+
+
+def expand_run(session: Session, run: RunRecord, target_level: int) -> RunRecord:
+    config, _checkpoint = _check_expansion(run, target_level)
     config["depth"] = target_level
     run.config_json = dumps(config)
     run.phase = "collecting_frontier"

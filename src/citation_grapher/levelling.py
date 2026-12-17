@@ -26,7 +26,8 @@ def _no_result(searched: list[dict], links: int, complete: bool) -> str | None:
     unanswered = sum(side["note"] in ("lookup failed", "no data in the databases") for side in sides)
     if unanswered > len(sides) * MAX_UNANSWERED:
         return f"{unanswered} of {len(sides)} lookups gave no answer"
-    counted = [side for side in sides if side["known"]]
+    # For a long list, what counts is the part that matches the keywords: the rest could not be new here.
+    counted = [side.get("matching") or side for side in sides if (side.get("matching") or side)["known"]]
     known = sum(side["known"] for side in counted)
     collected = sum(min(side["collected"], side["known"]) for side in counted)
     if collected < known * MIN_COLLECTED:

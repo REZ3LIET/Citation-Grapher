@@ -22,6 +22,14 @@ A filter is checked against each paper's **title and abstract**. Papers that do 
 - One group gives a broad graph, two a focused one. More than three usually drops relevant papers.
 - Use `NOT` sparingly. It also drops papers that only mention the word in passing.
 
+## Other names
+
+Authors use different names for one thing. `validate` and the report offer usual ones for language models: reasoning model, LRM, foundation model, vision language model, VLM, multimodal language model, MLLM. Not all fit every topic. Other fields need your own knowledge and the abstracts of the rejected papers.
+
+## Filters and OpenAlex
+
+For papers with very many citing papers, the filter is also sent to OpenAlex. `NOT` is left out of that question, and a term with `*` needs at least three letters before it (`self-a*` is searched as `self`). The tool checks every paper itself, so this changes only how many papers are looked at.
+
 ## Testing a filter
 
 ```

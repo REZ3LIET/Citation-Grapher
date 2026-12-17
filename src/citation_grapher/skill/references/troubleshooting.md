@@ -7,7 +7,7 @@ uv tool install /path/to/Citation-Grapher
 pipx install /path/to/Citation-Grapher
 ```
 
-**`provider_daily_budget` or "daily keyless budget exhausted".** OpenAlex gives everyone on the same network address one small free allowance per day: roughly 1,000 citation lookups or 100 title searches. Finished work is saved. Tell the user. They can add a free key (`citation-grapher key --from PLACE`), continue the next day, or use fewer seeds or a lower level. With a key, the allowance is about ten times as large and not shared.
+**`provider_daily_budget` or "daily keyless budget exhausted".** OpenAlex gives everyone on the same network address one small free allowance per day: roughly 1,000 citation lookups, or 100 searches for titles or keywords. Finished work is saved. Tell the user. They can add a free key (`citation-grapher key --from PLACE`), continue the next day, or use fewer seeds or a lower level. With a key, the allowance is about ten times as large and not shared.
 
 **A problem with the OpenAlex key.** The search does not start if the saved key is missing or rejected. Ask the user for the right place (`citation-grapher key --from PLACE`), or go on without one (`citation-grapher key --none`). `--forget` makes the skill ask again. If the environment variable `CITATION_GRAPHER_OPENALEX_API_KEY` is set, it is used before the saved choice.
 
@@ -25,7 +25,9 @@ pipx install /path/to/Citation-Grapher
 
 **No run found.** The message names the folder that was searched. Change to the folder where the search ran, or add `--out-dir`.
 
-**`application_collection_budget`.** A paper has more citations than one lookup collects (the 300 best-cited citing papers by default). The user can raise this for a new run with the environment variable `CITATION_GRAPHER_MAX_PAGES_PER_QUERY` (100 papers per page, up to 600 papers).
+**`application_collection_budget`.** A paper has more citations than were collected. The tool reads the 300 best-cited citing papers. If there are up to about 1,300, it reads the rest, too. If there are more, it asks OpenAlex for those that match the keywords: up to 1,000 for a seed and 300 for other papers. This reason appears if even more match, if OpenAlex refuses the filter, or if the allowance runs out. The user can raise this for a new run with the environment variable `CITATION_GRAPHER_MAX_PAGES_PER_QUERY` (100 papers per page, up to 600 papers).
+
+**The estimate says that the search does not fit into today's allowance.** Use fewer seeds, a filter with fewer matches, a key, or wait a day. A search that runs out keeps its results and says what is missing.
 
 **`level_paper_capacity`.** The run reached its maximum number of papers and stopped looking up citations to save time. The text says how many seeds were not completely looked up. Start a new run with a higher `--max-papers`, a narrower filter or fewer seeds. Answers of the same day are reused, so this is quick.
 
@@ -37,6 +39,6 @@ pipx install /path/to/Citation-Grapher
 
 **"written by another version of citation-grapher".** The run is from an older version. `citation-grapher render --run NAME` rebuilds its files without requests. Old runs keep their unchecked papers in the graph, do not say why papers were rejected, and know publications less well. Run the search again to change that. If the report warns about citations in the wrong direction, run the search again.
 
-**Too many papers.** Narrow the filter (`keywords.md`), shorten the years, or use one direction. **Too few papers:** look at `citation-grapher papers --rejected` for missing words, add variants to each group, widen the years, or expand one level.
+**Too many papers.** Narrow the result with `papers --filter`, or narrow the filter (`keywords.md`), shorten the years, or use one direction. **Too few papers:** look at `citation-grapher papers --rejected` for missing words, add variants to each group, widen the years, or expand one level.
 
 **Where files are.** `citation-grapher-out/` in the folder where the command ran. Use `--out-dir` to choose another. Each run has its own folder, which is safe to delete when the run is finished.

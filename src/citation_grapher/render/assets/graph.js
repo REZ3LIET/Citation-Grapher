@@ -36,7 +36,7 @@
     'cited-total': (paper) => [-(paper.cited_total || 0)],
     newest: (paper) => [-(paper.year || 0), -paper.seed_links, -paper.cited_in_graph],
   };
-  const sortNote = { 'seed-links': seeds.length > 1 ? 'Linked to most seeds first.' : 'Linked to the seed first, then most cited here.', 'keyword-match': 'Best keyword match in the title first.', 'cited-here': 'Most cited within this graph first.', 'cited-total': 'Most cited overall first.', newest: 'Newest first.' };
+  const sortNote = { 'seed-links': seeds.length > 1 ? 'Linked to most seeds first.' : 'Linked to the seed first, then most keywords in the title.', 'keyword-match': 'Best keyword match in the title first.', 'cited-here': 'Most cited within this graph first.', 'cited-total': 'Most cited overall first.', newest: 'Newest first.' };
   const sorted = (list) => {
     const rank = sorts[$('sort').value];
     return list.map((paper) => [rank(paper), paper]).sort(([a, first], [b, second]) => {

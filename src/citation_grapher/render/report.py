@@ -8,6 +8,14 @@ from collections import Counter
 from ..ranking import ranked
 
 
+# Pairs that were not merged, and what they have in common.
+DUPLICATES = {
+    "same title": "The same title. They were not merged, because no shared author was found or an older version made this run:",
+    "similar title": "A shared author and nearly the same title. They were not merged:",
+    "similar abstract": "**May be the same study under two titles:** a shared author and very similar abstracts. They were not merged:",
+}
+
+
 def md(text) -> str:
     """Paper text as plain Markdown text: no links, HTML, tables or line breaks."""
     return re.sub(r"([\\`*_\[\]<>|#])", r"\\\1", " ".join(str(text or "").split()))
@@ -47,6 +55,11 @@ def _searched(rows: list[dict], seeds: int) -> list[str]:
             return "not searched"
         if value["note"] == "none known":
             return value["note"]
+        if matching := value.get("matching"):
+            all_found = matching["collected"] >= matching["known"]
+            return (f"{'all' if all_found else format(matching['collected'], ',') + ' of'} {_number(matching['known'])} that match the keywords; "
+                    f"{value['collected']:,} of {at_least}{_number(value['known'])} in all"
+                    + ("" if all_found else f", {value['note']}" if value["note"] else ""))
         text = f"{value['collected']:,} of {at_least}{_number(value['known'])}"
         if value["known"]:
             text += f" ({value['collected'] * 100 // value['known']}%)"
@@ -54,7 +67,8 @@ def _searched(rows: list[dict], seeds: int) -> list[str]:
 
     lines = ["", "## How well this was searched", "",
              "Citations collected out of those the databases know, least covered first. Where little was collected, "
-             "a missing paper says nothing about the literature.", "",
+             "a missing paper says nothing about the literature. From very long lists, only the papers that match the keywords "
+             "are collected completely. OpenAlex cannot find a match if it has no abstract of the paper.", "",
              "| Starting paper | Papers that cite it | Papers it cites |", "|---|---|---|",
              *[f"| {md(row['title'])} | {side(row['citing'], 'at least ' if row['databases'] else '')} | {side(row['references'])} |" for row in own[:20]]]
     if len(rows) > min(len(own), 20):
@@ -139,19 +153,21 @@ def _left_out(graph: dict, seeds: int) -> list[str]:
                   "other rejected papers. Check them before you use them: many will not fit your topic.", ""]
         for entry in graph["suggested_words"]:
             named = lambda rows: ", ".join(f"{md(item['word'])} ({item['papers']})" for item in rows)
-            lines.append(f"- For the group {md(entry['group'])}, from {entry['near_misses']} papers: {named(entry['words'])}."
+            lines.append(f"- For the group {md(entry['group'])}, from {entry['near_misses']} papers: {named(entry['words']) or 'none'}."
+                         + (f" **Other names** for what it looks for: {named(entry['other_names'])}." if entry["other_names"] else "")
                          + (f" From your other groups they use {named(entry['words_of_other_groups'])}." if entry["words_of_other_groups"] else ""))
     return lines
 
 
 def _unchecked(papers: list[dict], seeds: int) -> list[str]:
-    linked = [item for item in papers if item["seed_links"]][:10]
+    linked = [item for item in papers if item["seed_links"]][:15]
     if not linked:
         return []
     return ["", "## Papers that could not be checked", "",
-            "No abstract was found for them, and the title alone does not match. These have the most links to the starting papers:", "",
-            "| Paper | Year | Cited overall | Starting papers linked |", "|---|---|---|---|",
-            *[f"| {md(item['title'])} | **{item['year']}** | **{_number(item['cited_total'])}** | {item['seed_links']} of {seeds} |"
+            "No abstract was found for them, and the title alone does not match. Those whose titles are closest to your keywords and to the matching papers come first:", "",
+            "| Paper | Year | Cited overall | Starting papers linked | Title words it shares with matching papers |", "|---|---|---|---|---|",
+            *[f"| {md(item['title'])} | **{item['year']}** | **{_number(item['cited_total'])}** | {item['seed_links']} of {seeds} | "
+              f"{md(', '.join(item.get('words_like_matches', [])) or '-')} |"
               for item in linked],
             "", f"All {len(papers)} are in `unchecked.csv`."]
 
@@ -299,10 +315,13 @@ def build_report(graph: dict) -> str:
         lines.append(f"{count(merged, 'extra version')} of a paper merged (same title and a shared author).")
     if graph["possible_duplicates"]:
         by_id = {paper["id"]: paper for paper in papers}
-        lines += [*([""] if merged else []), "These pairs share an author and have nearly the same title. They were not merged:", "",
-                  *[f"- {_line(by_id[first])} / {_line(by_id[second])}" for first, second in graph["possible_duplicates"][:20]]]
-        if len(graph["possible_duplicates"]) > 20:
-            lines.append(f"- and {len(graph['possible_duplicates']) - 20} more")
+        for reason, text in DUPLICATES.items():
+            pairs = [item["papers"] for item in graph["possible_duplicates"] if item["why"] == reason]
+            if pairs:
+                lines += [*([""] if lines[-1] else []), text, "",
+                          *[f"- {_line(by_id[first])} / {_line(by_id[second])}" for first, second in pairs[:20]]]
+            if len(pairs) > 20:
+                lines.append(f"- and {len(pairs) - 20} more")
     by_keyword = Counter(keyword for paper in papers for keyword in paper["keywords"])
     by_year = Counter(paper["year"] for paper in papers)
     lines += ["", "## Papers per keyword", "", "| Keyword | Papers |", "|---|---|",

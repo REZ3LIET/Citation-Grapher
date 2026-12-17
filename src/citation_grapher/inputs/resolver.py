@@ -10,7 +10,7 @@ from pathlib import Path
 import httpx
 
 from ..core.config import Settings
-from ..discovery.versions import author_keys, same_paper
+from ..discovery.versions import same_paper, share_author
 from ..providers import OpenAlexClient, ProviderBudgetExceeded, ProviderRateLimited, Work
 from ..providers.arxiv import arxiv_work, resolve_arxiv, search_arxiv_titles
 from ..providers.cache import AnswerCache
@@ -193,7 +193,7 @@ class InputResolver:
             found = self.by_title(title)
             if found["status"] == "resolved":
                 work = found["work"]
-                if not page.authors or not work.authors or author_keys(page.authors) & author_keys(work.authors):
+                if not page.authors or not work.authors or share_author(page.authors, work.authors):
                     return self._resolved(source, work, "title on the page")
                 found["candidates"], found["reason"] = [work], "The paper with this title has other authors"
             if found.get("candidates"):

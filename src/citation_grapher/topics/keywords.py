@@ -21,6 +21,7 @@ from dataclasses import dataclass, field
 
 
 OPERATORS = {"AND", "OR", "NOT"}
+SEARCH_PREFIX = 3  # letters that OpenAlex wants before a "*"
 _NON_WORD = re.compile(r"[\W_]+", re.UNICODE)
 
 
@@ -247,6 +248,15 @@ class KeywordExpression:
     def group_labels(self) -> list[str]:
         return [_explain(group) for group in self._groups]
 
+    @property
+    def group_terms(self) -> list[list[str]]:
+        """The terms of each group, without those under a NOT."""
+        def terms(node: Node) -> list[str]:
+            if node.op == "term":
+                return [node.term.label]
+            return [] if node.op == "not" else [label for child in node.children for label in terms(child)]
+        return [terms(group) for group in self._groups]
+
     def missing_groups(self, title: str | None, abstract: str | None) -> list[int]:
         """Numbers of the groups that a paper does not satisfy. Empty when it passes."""
         found = set(self.find_terms(title, abstract))
@@ -285,6 +295,39 @@ class KeywordExpression:
             return KeywordMatch("unchecked", matched_terms, fields)
         status = "matched" if self._evaluate(self.root, set(fields)) else "rejected"
         return KeywordMatch(status, matched_terms, fields)
+
+
+def term_pattern(text: str) -> re.Pattern:
+    return _compile_term(text, 0).pattern
+
+
+def _search_term(term: Term) -> str | None:
+    words = term.label.removesuffix("*").split()
+    if term.label.endswith("*"):
+        if len(words[-1]) >= SEARCH_PREFIX:
+            return f'"{" ".join(words)}*"'
+        return f'"{" ".join(words[:-1])}"' if words[:-1] else None
+    text = " ".join(words)
+    forms = [text, *([] if text.endswith("s") else [f"{text}s"]), *([f"{text}es"] if re.search(r"(?:s|x|z|ch|sh|o)$", text) else [])]
+    return " OR ".join(f'"{form}"' for form in forms)
+
+
+def search_text(expression: KeywordExpression) -> str | None:
+    """The filter as a question for OpenAlex (`title_and_abstract.search.exact`), or None if nothing of it fits.
+
+    It may find too much, because every paper is checked again, but never too little. So NOT is left out, and a
+    part that OpenAlex cannot search for no longer restricts the question.
+    """
+    def translate(node: Node) -> str | None:
+        if node.op == "not":
+            return None
+        if node.op == "term":
+            return _search_term(node.term)
+        parts = [translate(child) for child in node.children]
+        if node.op == "or":
+            return None if None in parts else " OR ".join(dict.fromkeys(parts))
+        return " AND ".join(f"({part})" for part in parts if part) or None
+    return translate(expression.root)
 
 
 def parse_expression(text: str) -> KeywordExpression:

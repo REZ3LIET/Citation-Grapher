@@ -44,9 +44,15 @@ def _incomplete(limitations: list[dict]) -> list[dict]:
                 if item.get("reason") == reason and (item.get("known_total") or 0) > (item.get("retrieved") or 0)]
         if gaps and reason in {"application_collection_budget", "provider_fallback"}:
             largest = max(gaps, key=lambda item: item["known_total"] - item["retrieved"])
+            if (largest.get("matching") or {}).get("known"):
+                entry["matching_the_keywords"] = {key: largest["matching"][key] for key in ("collected", "known")}
             entry["largest_gap"] = {key: largest.get(source) for key, source in (
                 ("paper", "parent"), ("collected", "retrieved"), ("known", "known_total"))}
             entry["meaning"] += f" Least complete: {largest['retrieved']} of {largest['known_total']} collected for one paper."
+            if any(item.get("provider_reason") == "provider_daily_budget" for item in gaps):
+                entry["meaning"] += " Today's OpenAlex allowance ran out before the lists were read."
+            if any((item.get("matching") or {}).get("reason") == "filter_refused" for item in gaps):
+                entry["meaning"] += " OpenAlex could not search their citing papers for this filter, so the best cited were taken."
         if reason == "abstracts_not_looked_up":
             papers = sum(item.get("papers") or 0 for item in limitations if item.get("reason") == reason)
             entry["meaning"] += f" {papers} papers stayed unchecked because of that. The same search later may find more."

@@ -13,6 +13,10 @@ class Settings(BaseSettings):
     openalex_api_key: SecretStr | None = None  # optional; see core/key.py
     max_pages_per_query: int = 3
     max_candidates_per_parent_direction: int = 600
+    # If a paper has more citing papers than that: pages of 100 that also match the keywords. Each costs
+    # ten times as much as an ordinary page.
+    matching_pages_per_seed: int = 10
+    matching_pages_per_paper: int = 3
     max_pending_candidates_per_depth: int = 10_000
     max_provider_requests_per_run: int = 1_500
     # Defaults for new runs; each run saves its own values. Both count the papers in the graph.

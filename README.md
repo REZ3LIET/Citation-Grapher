@@ -57,9 +57,10 @@ That's all. Searching needs no API key and no extra account.
 /citation-grapher https://arxiv.org/abs/2310.10683
 /citation-grapher reading-list.csv
 /citation-grapher my-pdfs/
+/citation-grapher self-correction in language models, 2025 to 2026
 ```
 
-Links and IDs can come from arXiv, DOI, OpenAlex or ACL Anthology, and many other paper pages work, too. If a site blocks programs, the agent asks you for the title or DOI. Lists can be CSV, TSV, JSON, text, Markdown or BibTeX. If a title fits more than one paper, the agent shows you the choices.
+Links and IDs can come from arXiv, DOI, OpenAlex or ACL Anthology, and many other paper pages work, too. If a site blocks programs, the agent asks you for the title or DOI. Lists can be CSV, TSV, JSON, text, Markdown or BibTeX. If a title fits more than one paper, the agent shows you the choices. If you give only a topic, it suggests well-cited papers, recent ones and reviews, and you pick where to start.
 
 ### 2. Answer four questions
 
@@ -70,7 +71,7 @@ Links and IDs can come from arXiv, DOI, OpenAlex or ACL Anthology, and many othe
 | **Level** | How many citation steps to follow, from 1 to 3 | 1. You can go deeper later |
 | **Paper limit** | When to pause and ask you before going on | 500 |
 
-Before it searches, the agent tests your keywords on your starting papers, and on your own reading list if you have one. If papers you care about don't pass, you see which part of the filter stops them.
+Before it searches, the agent tests your keywords on your starting papers, and on your own reading list if you have one. If papers you care about don't pass, you see which part of the filter stops them. It also tells you about how much of the free daily allowance the search will use.
 
 ### 3. Explore
 
@@ -86,7 +87,8 @@ The agent runs the search, summarizes what it found and what is missing, and giv
 > - Make a grid of privacy and copyright against benchmarks and attacks.
 > - Do the papers on attacks and the papers on vision cite each other?
 > - Is the search still finding new papers, or is it levelling off?
-> - Go one level deeper.
+> - Keep only the papers on reasoning, and save them as a spreadsheet.
+> - Go one level deeper. How much will that cost?
 
 <details>
 <summary><b>See an example conversation</b></summary>
@@ -178,7 +180,9 @@ Each search has its own folder inside `citation-grapher-out/`:
 |---|---|
 | Searches are free and need no API key or extra account | Without a key, everyone on your network shares a small daily allowance |
 | Tests your keywords before the search, and shows why each paper was left out | Keywords are matched with titles and abstracts, not the full text, so a narrow filter can miss relevant papers |
-| Follows citations in both directions, up to 3 steps | Collects at most 600 citing papers for each starting paper, and 300 for papers at deeper levels |
+| Follows citations in both directions, up to 3 steps | Every step is much larger than the one before, so 1 step is the best start |
+| Finds the matching papers even among thousands that cite a famous paper | Up to about 1,000 per starting paper, and only if the database has their abstracts |
+| Estimates the cost before it starts | For deeper levels, only an upper limit, once the level before is done |
 | Asks two databases who cites your starting papers, and shows where they differ | The second one is slow at times, so a search with many starting papers takes longer |
 | Repeating a search with other keywords on the same day takes seconds and almost no allowance | Answers are up to a day old, unless you ask for a fresh search |
 | Looks for missing abstracts in two more places | Papers that still have none are only listed, not followed, unless you ask |
@@ -187,7 +191,7 @@ Each search has its own folder inside `citation-grapher-out/`:
 | Shows how much of each starting paper's citations was collected | No citation database is complete, so a missing link doesn't prove that there is none |
 | Tells you if the search still finds many new papers, and which of your categories rarely cite each other | Both are hints from the papers collected here. Judging what they mean is up to you |
 | PDFs are read on your computer, and the files are not sent to the paper databases | If the tool can't identify a PDF, your agent may read its first page |
-| Merges a preprint with its published version | Only when the titles are the same and an author matches. Near matches are listed for you to check |
+| Merges a preprint with its published version, and points out what may be one study under two titles | It merges only when the titles are the same and an author matches. The rest is listed for you to check |
 | The graph opens offline, and the data exports to other tools | A citation doesn't mean that two papers cover the same thing. You still have to read them |
 
 **A good fit for** starting a related-work section, getting to know a new topic, or finding what followed a paper.

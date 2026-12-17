@@ -8,19 +8,19 @@ from ..core import known
 from ..core.runner import loads
 from ..core.store import RunStore
 from ..levelling import levelling
-from ..discovery.versions import author_keys, possible_duplicates
+from ..discovery.versions import possible_duplicates, share_author
 from ..models import CitationRecord, PaperRecord, RejectedAbstract
 from ..providers.openalex import normalized_text
 from ..topics import parse_expression
 from ..core.config import Settings
-from ..providers.publication import is_preprint_doi
-from ..suggest import suggest_words
+from ..providers.publication import is_preprint_doi, publication
+from ..suggest import suggest_words, title_words, typical_words
 from ..topics.keywords import usable_abstract
 from .layout import assign_layers, place
 
 
 KIND = "citation-grapher-graph"
-FORMAT = 5
+FORMAT = 6
 
 DATABASES = {"openalex": "OpenAlex", "semantic_scholar": "Semantic Scholar", "arxiv": "arXiv",
              "source_bibliography": "arXiv", "acl_anthology": "ACL Anthology"}
@@ -28,18 +28,20 @@ DATABASES = {"openalex": "OpenAlex", "semantic_scholar": "Semantic Scholar", "ar
 
 REJECTED_FOR = {"keyword_mismatch": "keywords", "outside_year_range": "years", "missing_year": "no year"}
 
+ALL_MATCHES = "all that match the keywords"  # the note of a long list that was collected as far as it matters
+
 
 def _left_out(exclusions: list[dict], papers: list[dict], reasons: dict[str, str]) -> list[dict]:
     """Papers that were left out for one of the reasons, the ones with most links to the seeds first."""
     seeds = {paper["id"] for paper in papers if paper["seed"]}
     kept = {}
     for paper in papers:
-        kept.setdefault(normalized_text(paper["title"]), set()).update(author_keys(paper["authors"]))
+        kept.setdefault(normalized_text(paper["title"]), []).extend(paper["authors"])
     result = []
     for item in exclusions:
         if item["reason"] not in reasons:
             continue  # another list, or a seed that could not be used; the status reports those
-        if author_keys(item.get("authors", [])) & kept.get(normalized_text(item.get("title") or ""), set()):
+        if share_author(item.get("authors", []), kept.get(normalized_text(item.get("title") or ""), [])):
             continue  # another version of this paper is in the graph
         parents = {parent for parent, _direction in item.get("links", [])}
         result.append({
@@ -68,13 +70,17 @@ def _coverage(attempts: list[dict], papers: list[dict]) -> list[dict]:
         if known is None and not collected:  # the backup was asked because OpenAlex knows none, and it does not count
             known = next((item["known_total"] for item in attempt.get("provider_attempts", [])
                           if item.get("known_total") is not None), None)
+        matching = attempt.get("matching")
         fallback = attempt.get("fallback_from") and not attempt.get("by_database")
         note = ("lookup failed" if attempt.get("failed") else "no data in the databases" if attempt.get("unsupported")
                 else "backup source" if fallback else "cut off" if attempt.get("capped")
+                else ALL_MATCHES if matching
                 else "none known" if not collected and not known
                 else "some entries not identified" if known and collected < known else None)
         row["citing" if attempt["direction"] == "forward" else "references"] = {
-            "collected": collected, "known": known, "note": note}
+            "collected": collected, "known": known, "note": note,
+            # For long lists: the papers that also match the keywords, which were asked for separately.
+            "matching": {key: matching[key] for key in ("collected", "known")} if matching and matching["known"] is not None else None}
         row["databases"] = attempt.get("by_database") or row["databases"]
 
     def share(side):
@@ -82,6 +88,8 @@ def _coverage(attempts: list[dict], papers: list[dict]) -> list[dict]:
             return 1.0
         if side["note"] in ("lookup failed", "no data in the databases"):
             return -1.0
+        if side["matching"]:
+            side = side["matching"] | {"note": side["note"]}
         if side["known"] is None:
             return 0.0 if side["note"] else 1.0
         return side["collected"] / side["known"] if side["known"] else 1.0
@@ -93,6 +101,10 @@ def _publication(record: PaperRecord) -> dict:
     """Older runs saved no venue type, so for them only the DOI of a preprint server says something."""
     saved = loads(record.raw_json, {}).get("publication") or {
         "kind": "preprint" if is_preprint_doi(record.doi) else "unknown", "venue": None}
+    if saved["kind"] != "published":  # what the record itself says; runs before format 6 overlooked some of it
+        # The type of the source was not saved, so an unknown record is judged by its DOI and link alone.
+        better = publication(record.doi, record.venue if saved["kind"] == "preprint" else None, url=record.url)
+        saved = better if better["kind"] == "published" else saved
     return {"publication": saved["kind"], "published_in": saved["venue"]}
 
 
@@ -167,6 +179,14 @@ def build_graph(store: RunStore, status: dict, abstracts: dict[str, str] | None 
             "meaning": "This run was made by an older version that could reverse some citations. Run the search again."}]}
     left_out = _left_out(exclusions, papers, REJECTED_FOR)
     unchecked = _left_out(exclusions, papers, {"no_abstract": "no abstract"})
+    if expression:
+        typical = typical_words([paper["title"] for paper in papers if paper["status"] == "matched"],
+                                [item["title"] for item in left_out if item["title"] and item["missing"]])
+        for item in unchecked:
+            lacking = expression.missing_groups(item["title"], None)
+            item["title_groups"] = [number for number in range(len(expression.group_labels)) if number not in lacking]
+            item["words_like_matches"] = title_words(item["title"], typical)
+        unchecked.sort(key=lambda item: (-len(item["title_groups"]), -len(item["words_like_matches"]), -item["seed_links"]))
     known.why_missing(own_list, [*left_out, *unchecked])
     followed = _coverage(coverage.get("retrieval_attempts", []), papers)
     return {
@@ -181,5 +201,5 @@ def build_graph(store: RunStore, status: dict, abstracts: dict[str, str] | None 
         "unchecked": unchecked, "coverage": followed,
         "levelling": levelling(papers, citations, followed, status["levels_done"]),
         "your_list": own_list,
-        "possible_duplicates": possible_duplicates(papers),
+        "possible_duplicates": possible_duplicates(papers, (abstracts or {}).values()),
     }

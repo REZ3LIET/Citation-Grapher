@@ -53,6 +53,8 @@ ambiguous or unresolved. Repeated papers are merged.
   and the most-cited version is used. Anything else is returned as candidates. The
   tool never picks one.
 - **Lists:** IDs are tried first, then the title. Columns that were not used are named.
+- **Topics:** `suggest` takes a filter instead of papers and lists about 15: the best cited
+  of any year, the best cited of recent years, and reviews. The user chooses among them.
 - **PDFs:** read locally. An ID is looked for in the file name, the metadata and
   the first two pages, and accepted only if that paper's title is also on those
   pages. Otherwise a title from the metadata is used if it appears on the page. A
@@ -65,6 +67,7 @@ ambiguous or unresolved. Repeated papers are merged.
 | Command | Purpose |
 |---|---|
 | `resolve`, `validate` | Find papers; check and explain a keyword filter, and test it on known papers (`--papers`) |
+| `suggest` | Suggest starting papers for a topic |
 | `run`, `status`, `stop`, `resume`, `continue`, `expand` | Start and control a run |
 | `papers`, `show`, `path` | Ask questions about a finished run |
 | `known` | Mark the papers that the user already has |
@@ -141,10 +144,37 @@ title and a shared author. The OpenAlex record is kept, and a missing abstract i
 from Semantic Scholar. Papers that only Semantic Scholar lists are looked up in OpenAlex
 for their reference lists. If that list names the seed, both databases agree.
 
-A seed gets at most 600 citing papers: up to 300 from OpenAlex, then the best cited of
-the others. Every citation keeps the databases that report it. The report shows where
+A seed gets the OpenAlex papers (section 3.5) and all papers that only Semantic Scholar
+lists and that may match the keywords, up to 1,000. Others fill the list up to 600, for
+review. Every citation keeps the databases that report it. The report shows where
 they differ, but never calls a paper missing from a list that was cut off. If Semantic
 Scholar does not answer, the OpenAlex papers stay and the report says so.
+
+### 3.5 Long citation lists
+
+| Papers that cite it, in the chosen years | What is read from OpenAlex |
+|---|---|
+| up to 300 | all |
+| up to about 1,300 | all, in up to 10 more pages |
+| more | the 300 best cited, and those that match the keywords: up to 1,000 for a seed, 300 for other papers |
+
+Ten more pages cost as much as one page with keywords ($0.001), and they leave nothing
+out. For longer lists, the filter is sent to OpenAlex, which compares it with titles and
+abstracts. That question may be too wide, never too narrow: `NOT` is left out, plurals are
+added, and a `*` after fewer than three letters is dropped with its word. Each paper is
+still checked here. Papers whose abstract OpenAlex lacks cannot be found this way.
+
+The report gives both numbers, for example "all 829 that match the keywords; 1,129 of at
+least 6,389 in all". Only if matching papers are missing is the run `partial`. If OpenAlex
+refuses the filter, the 300 best cited stay and the report says so.
+
+### 3.6 Cost estimate
+
+`run --estimate` asks the first questions of the search and starts nothing. The answers are
+saved, so the search reuses them. It gives the lookups and their price, beside what is left
+of the day's allowance. Papers of a deeper level are not known before the level above is
+done, so only then does `expand --estimate` give a number for it. That is an upper limit,
+because saved citation totals include all years.
 
 ## 4. Paper identity and citation integrity
 
@@ -169,10 +199,15 @@ semantic_scholar:<paper-id>
 
 Databases often list a preprint and its published version separately. Papers with the
 same title and a shared author are merged while papers are collected, before they count
-toward a limit. The first version keeps its ID and the others are saved with it. All
+toward a limit. Initials, accents and hyphens in names make no difference ("A. M.
+Brilliant" is "Andrew Michael Brilliant"). Some preprint servers give every version its own
+DOI; these are merged, too, even if the title changed. The first version keeps its ID and the others are saved with it. All
 versions are looked up together, and the highest citation total is shown. Generic
-titles such as "Editorial" are never merged. Pairs with nearly the same title and a
-shared author are listed in the report for the user to judge.
+titles such as "Editorial" are never merged.
+
+The report lists other pairs for the user to judge: the same title without a shared author,
+nearly the same title with one, and very similar abstracts with one. The last may be one
+study under two titles. Abstracts are compared by the words that are rare in the search.
 
 ### Citation direction
 
@@ -252,7 +287,8 @@ the matched papers first, because seeds are no finds. Dropped papers are listed 
 | Pause | 500 papers | `--pause-at` (0 = never) |
 | Maximum | 1,000 papers | `--max-papers` (up to 10,000) |
 | Pages per citation list | 3 (300 papers) | `CITATION_GRAPHER_MAX_PAGES_PER_QUERY` |
-| Papers per citation list | 600 | `CITATION_GRAPHER_MAX_CANDIDATES_PER_PARENT_DIRECTION` |
+| Matching pages per long list | 10 for seeds, 3 for others | `CITATION_GRAPHER_MATCHING_PAGES_PER_SEED`, `CITATION_GRAPHER_MATCHING_PAGES_PER_PAPER` |
+| Papers per citation list, matching ones not counted | 600 | `CITATION_GRAPHER_MAX_CANDIDATES_PER_PARENT_DIRECTION` |
 | Requests per run | 1,500 | `CITATION_GRAPHER_MAX_PROVIDER_REQUESTS_PER_RUN` |
 
 The pause and the maximum count **relevant papers kept**: keyword matches and seeds.
@@ -349,7 +385,18 @@ follows their citations. Runs of versions before December 17, 2026 did this alwa
 For each rejected paper, the missing keyword groups and the abstract are saved. Lists of
 rejected papers start with those that lack only one group. From these, the report names
 words per group that are much more common there than in the other rejected papers. These
-are hints for a wider filter. The tool never changes the filter.
+are hints for a wider filter. For language models, usual other names ("reasoning model",
+"LRM") are offered, too, with the number of papers that each would bring back. The tool
+never changes the filter.
+
+Unchecked papers are sorted by their titles: first by the keyword groups that the title
+contains, then by the words that it shares with titles of matching papers.
+
+### 6.5 A second filter
+
+`papers --filter` narrows a finished search with another filter, without requests. It looks
+at titles and abstracts, or at titles only with `--title-only`. `--save` writes the whole list
+as a CSV file with the columns of `papers.csv`, and never overwrites a file.
 
 ## 7. Coverage
 
@@ -384,7 +431,7 @@ not depend on the order of the searched papers.
 
 There is no statement if the level was not completed, fewer than 5 papers were followed,
 more than a tenth of the lookups gave no answer, or less than half of the known citations
-were collected. The result covers only papers that match the filter and are linked by
+were collected (for a long list: of those that match the keywords). The result covers only papers that match the filter and are linked by
 citations, so it is a hint and no proof.
 
 ### 7.2 Weak links between categories
@@ -503,9 +550,10 @@ Contains the directed retained graph for interoperable graph tools.
 
 ### 8.4 Preprints
 
-Each paper is marked `published`, `preprint` or `unknown`, from the DOI, type and venue in
-the databases. At the end of a run, Semantic Scholar is asked once whether the kept
-preprints have a later venue. If so, they count as published. Workshops count as venues,
+Each paper is marked `published`, `preprint` or `unknown`, from the venue, link, DOI and type
+in the databases. A named venue counts more than an arXiv DOI, and publishers of proceedings
+are known by their DOI or site. At the end of a run, Semantic Scholar is asked once about the kept
+papers without a named venue. If so, they count as published. Workshops count as venues,
 too. Preprints can be hidden in lists (`--no-preprints`) and on the page, but they are always
 searched. A preprint may have been published without the databases knowing it, so the
 tool never says that a paper was not peer reviewed.

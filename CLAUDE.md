@@ -25,11 +25,13 @@ uv venv && uv pip install -e '.[dev]'
 - `core/store.py`: one folder and one `state.db` per run, with a format number (`SCHEMA_VERSION`) and a file lock. `core/workspace.py` names and finds run folders.
 - `core/runner.py`: `DiscoveryRunner(settings, sessions, on_progress).execute(run_id)` drives a run through its phases (`resolving → collecting_frontier → scheduling_frontier → [awaiting_continue] → completing_edges → annotating → exporting → completed | completed_partial | failed`). All progress is JSON text on `RunRecord` (`*_json`, via `loads`/`dumps`), so every step must be restart-safe and resume from `checkpoint_json`. A level's lookups end with the checkpoint stage `finding_abstracts`. The caller holds the lock.
 - `core/runs.py`: create, continue, expand, stop. Refusals raise `RunStateError`. `core/key.py`: where the optional OpenAlex key is kept. `core/status.py`: the short description of a run that agents read. `core/known.py`: the user's own papers (`known.json` in the run folder), from lists and PDFs, matched without requests.
-- `discovery/combine.py`: citing papers of a seed from OpenAlex and Semantic Scholar together, with `raw["reported_by"]`. Deeper levels use Semantic Scholar only as the backup.
+- `discovery/combine.py`: citing papers of a seed from OpenAlex and Semantic Scholar together, with `raw["reported_by"]`. Deeper levels use Semantic Scholar only as the backup. `citing()` there also handles long lists: the rest of the list, or a keyword question to OpenAlex (`search_text`).
 - `providers/cache.py`: saved answers of OpenAlex and the arXiv API, reused for a day. A problem with the file must never stop a search.
 - `discovery/versions.py`: the one rule for versions of the same paper, shared by the resolver and the runner.
 - `discovery/scheduler.py`: candidate merging, the deterministic order `in_order` (cited before citing papers, then most links, best cited, newest, ID).
-- `filter_test.py`: a filter tested on known papers (`validate --papers`). `suggest.py`: words that near misses share. Both only inform; neither changes a filter.
+- `estimate.py`: the cost of a level, asked with the run's own first questions. Keep it in step with `citing()`.
+- `inputs/topic.py`: suggestions of starting papers for a topic.
+- `filter_test.py`: a filter tested on known papers (`validate --papers`). `suggest.py`: words that near misses share, and other names for a term. Both only inform; neither changes a filter.
 - `providers/publication.py`: published, preprint or unknown.
 - `levelling.py`: whether a level still finds new papers. `links.py`: citations between two categories, compared with how many to expect.
 - `providers/openalex.py`: despite its name, the main provider facade: OpenAlex, arXiv HTML bibliographies, ACL Anthology and Semantic Scholar. Every request goes through `consume_request`, which charges the run's budget. `providers/arxiv.py`: arXiv title search and lookup.
@@ -42,7 +44,7 @@ uv venv && uv pip install -e '.[dev]'
 - Each candidate is checked against the keyword filter before it is admitted to a level, so rejected papers never use capacity or count toward a limit. Seeds are always kept. Papers with an abstract under `keyword_min_abstract_words` wait until the level's lookups are done, then their abstracts are looked up together. Without one, only a title that matches alone is kept. The rest are listed as unchecked exclusions: not in the graph, counted or followed, unless `include_unchecked` is set (runs of older versions count as set).
 - The year range is a hard filter at every level for the papers found, never for seeds or their versions. Dropped papers are recorded as exclusions.
 - Canonical ID precedence: normalized DOI > `openalex:` ID > arXiv DOI > `acl:` ID > conservative title, author and year match.
-- Versions are merged only with the same normalized title and a shared author, before they count toward a limit. Near matches are listed, never merged. The first version keeps its ID, and edges of every version go to it.
+- Versions are merged only with the same normalized title and a shared author (`share_author`: initials and accents are no difference), or the same preprint DOI apart from its version, before they count toward a limit. Near matches are listed, never merged. The first version keeps its ID, and edges of every version go to it.
 - Every citation keeps the databases that report it (`Candidate.sources`, then `providers` in its provenance). A paper missing from a list that was cut off is no disagreement.
 - Never save Semantic Scholar answers, errors or the key in the cache. Never mix new and saved pages of one list.
 - OpenAlex may return an arXiv paper under its published DOI: match answers by arXiv ID, too.
@@ -52,7 +54,8 @@ uv venv && uv pip install -e '.[dev]'
 - `pause_at` and `max_papers` are saved per run and count retained papers. The pause is exact: it happens before the next paper is added.
 - Never guess a paper. Anything but one exact title match goes back to the user, and a PDF's ID counts only if its title is on the page.
 - The maximum stops lookups but never drops part of an answer: the best papers are chosen from everything found.
-- A preprint is never called unpublished or not peer reviewed: the databases may not know its venue.
+- `search_text` may widen a filter, never narrow it, because papers that it misses are never seen. Every paper is still checked with the real filter.
+- A named venue counts more than a preprint DOI. A preprint is never called unpublished or not peer reviewed: the databases may not know its venue.
 - Pages are read only from public addresses, with limits on size, time and redirects. The OpenAlex key never goes there.
 - Levelling off and weak links are judged only with enough data. Missing data gives a reason, never a result.
 - IDs inside a PDF may belong to papers that it cites. Only the file name and the arXiv stamp are its own.

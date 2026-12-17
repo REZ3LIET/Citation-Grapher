@@ -1,9 +1,15 @@
-"""Papers that cite a seed, from OpenAlex and Semantic Scholar together."""
+"""Papers that cite another paper: the long lists in OpenAlex, and for seeds also those of Semantic Scholar."""
 
 from __future__ import annotations
 
 from ..providers import ProviderBudgetExceeded, Work
+from ..topics import KeywordExpression
+from ..topics.keywords import search_text
 from .versions import KnownPapers
+
+
+# This many ordinary pages cost as much as one page of a keyword search, and they leave nothing out.
+ORDINARY_PAGES_PER_SEARCH = 10
 
 
 def _lookup_id(work: Work) -> str | None:
@@ -47,15 +53,50 @@ def _confirm(own: Work, other: Work) -> None:
     own.arxiv_id = own.arxiv_id or other.arxiv_id
 
 
-def citing_from_both(
+def citing(
     provider, work: Work, min_year: int, max_year: int, max_pages: int, limit: int, consume_request,
+    expression: KeywordExpression | None = None, matching_pages: int = 0,
 ) -> tuple[list[Work], dict]:
-    """Like provider.forward(), and every paper says in raw["reported_by"] which databases list the citation.
+    """provider.forward(), and if that list is cut off, the rest of it, or else all papers of it that match the keywords.
 
-    The OpenAlex papers come first. The rest of the limit goes to the best-cited papers that only
-    Semantic Scholar lists.
+    report["matching"] says how many of those there are, if they were asked for.
     """
     found, report = provider.forward(work, min_year, max_year, max_pages, limit, consume_request)
+    known, read = report.get("known_total"), report.get("pages")
+    if (not expression or not matching_pages or report.get("provider") != "openalex" or not report.get("capped")
+            or report.get("reason") == "later_page_failed" or not known or not read or len(found) != read * 100):
+        return found, report
+    last = -(-known // 100)
+    if last - read <= ORDINARY_PAGES_PER_SEARCH:
+        more, extra = provider.more_citing(work, min_year, max_year, range(read + 1, last + 1), None, consume_request)
+    else:
+        search = search_text(expression)
+        if search is None:
+            report["matching"] = {"known": None, "collected": 0, "complete": False, "reason": "filter_refused"}
+            return found, report
+        more, extra = provider.more_citing(work, min_year, max_year, range(1, matching_pages + 1), search, consume_request)
+        report["matching"] = {"known": extra["known_total"], "collected": len(more), "complete": extra["complete"],
+                              "reason": extra["reason"]}
+    there = {paper.canonical_id for paper in found}
+    for paper in more:
+        if paper.canonical_id not in there:
+            there.add(paper.canonical_id)
+            found.append(paper)
+    report.update({"retrieved": len(found), "pages": read + extra["pages"], "capped": not extra["complete"],
+                   "reason": None if extra["complete"] else extra["reason"] or "page_or_candidate_budget"})
+    return found, report
+
+
+def citing_from_both(
+    provider, work: Work, min_year: int, max_year: int, max_pages: int, limit: int, consume_request,
+    expression: KeywordExpression | None = None, matching_pages: int = 0,
+) -> tuple[list[Work], dict]:
+    """Like citing(), and every paper says in raw["reported_by"] which databases list the citation.
+
+    The OpenAlex papers come first. Of the papers that only Semantic Scholar lists, those that may match the
+    keywords are added, up to the number of matching pages, and the best cited of the others up to the limit.
+    """
+    found, report = citing(provider, work, min_year, max_year, max_pages, limit, consume_request, expression, matching_pages)
     if not found:
         return found, report
     if report.get("fallback_from"):  # forward() got nothing from OpenAlex and has asked Semantic Scholar already
@@ -68,7 +109,7 @@ def citing_from_both(
         for paper in found:
             _reported_by(paper, "openalex")
         try:
-            listed, second = provider.semantic_scholar_citing(work, max_pages, consume_request)
+            listed, second = provider.semantic_scholar_citing(work, max(max_pages, matching_pages), consume_request)
         except ProviderBudgetExceeded:
             listed, second = [], {"provider": "semantic_scholar", "retrieved": 0, "failed": True, "reason": "run_request_budget"}
         report["provider_attempts"] = [*report.get("provider_attempts", []), second]
@@ -86,8 +127,11 @@ def citing_from_both(
             _confirm(own, paper)
         elif paper.year is None or min_year <= paper.year <= max_year:
             only_second.append(paper)
-    only_second.sort(key=lambda paper: (-(paper.citation_count or 0), -(paper.year or 0), paper.canonical_id))
-    chosen = only_second[:max(0, limit - len(found))]
+    wanted = {id(paper) for paper in only_second
+              if expression and matching_pages and expression.match(paper.title, paper.abstract).status != "rejected"}
+    only_second.sort(key=lambda paper: (id(paper) not in wanted, -(paper.citation_count or 0), -(paper.year or 0), paper.canonical_id))
+    room = max(0, limit - (len(found) if not matching_pages else min(len(found), max_pages * 100)))
+    chosen = only_second[:max(room, min(len(wanted), matching_pages * 100))]
     # OpenAlex may know these papers, too: it gives their reference lists and their usual IDs.
     records, lookup_failed = provider.lookup_many(
         [identifier for paper in chosen if (identifier := _lookup_id(paper))], consume_request)
@@ -126,7 +170,14 @@ def citing_from_both(
     report["retrieved"] = len(in_years)
     # OpenAlex's own total can be behind its reference lists.
     report["known_total"] = None if openalex_known is None else max(openalex_known + only_there, len(in_years))
-    report["capped"] = bool(report.get("capped") or not complete or len(chosen) < len(only_second))
+    report["capped"] = bool(report.get("capped") or not complete or (
+        len(chosen) < (len(wanted) if matching_pages and expression else len(only_second))))
+    if report.get("matching"):
+        extra = sum(paper.raw["reported_by"] == ["semantic_scholar"] and expression.match(paper.title, paper.abstract).status == "matched"
+                    for paper in added)
+        report["matching"]["collected"] += extra
+        if report["matching"]["known"] is not None:
+            report["matching"]["known"] += extra
     if report["capped"]:
         report["reason"] = report.get("reason") or "page_or_candidate_budget"
     if lookup_failed or second.get("failed"):

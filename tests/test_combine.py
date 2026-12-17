@@ -117,7 +117,7 @@ def test_more_papers_than_openalex_counts_are_not_more_than_all(search):
               with_doi(work("W3", "Unlearning three", refs=["W1"]), "10.1000/three")]  # not in OpenAlex's list of citing papers
     base = having(listed={"W1": [second("Unlearning three", doi="10.1000/three")]})
     code, _, graph = search(papers, [("W2", "W1")], "--direction", "forward", base=base)
-    assert code == 0 and graph["coverage"][0]["citing"] == {"collected": 2, "known": 2, "note": None}
+    assert code == 0 and graph["coverage"][0]["citing"] == {"collected": 2, "known": 2, "note": None, "matching": None}
 
 
 def test_a_list_that_was_cut_off_does_not_show_what_is_missing(search):
@@ -157,10 +157,16 @@ def test_only_starting_papers_are_asked_for_twice(search):
 def test_the_best_cited_of_the_second_database_fill_the_limit(search, monkeypatch):
     monkeypatch.setenv("CITATION_GRAPHER_MAX_CANDIDATES_PER_PARENT_DIRECTION", "3")
     papers = [work("W1", "Unlearning seed"), work("W2", "Unlearning two")]
-    listed = {"W1": [second(f"Unlearning {number}", arxiv=f"2401.0000{number}", cited=number) for number in range(4)]}
+    listed = {"W1": [second(f"Unlearning {number}", arxiv=f"2401.0000{number}", cited=number) for number in range(4)]
+              + [second(f"Protein {number}", cited=100 + number, abstract=FILLER) for number in range(4)]}
     code, _, graph = search(papers, [("W2", "W1")], base=having(listed=listed))
-    assert code == 4 and {item["title"] for item in graph["papers"]} == {
-        "Unlearning seed", "Unlearning two", "Unlearning 3", "Unlearning 2"}
+    # Papers that match come first, however little they are cited, and all of them are taken.
+    assert code == 0 and {item["title"] for item in graph["papers"]} == {
+        "Unlearning seed", "Unlearning two", "Unlearning 3", "Unlearning 2", "Unlearning 1", "Unlearning 0"}
+    assert graph["rejected"] == []
+    monkeypatch.setenv("CITATION_GRAPHER_MATCHING_PAGES_PER_SEED", "0")
+    code, _, graph = search(papers, [("W2", "W1")], base=having(listed=listed))
+    assert code == 4 and {item["title"] for item in graph["rejected"]} == {"Protein 3", "Protein 2"}
 
 
 def test_a_paper_shared_by_two_seeds_keeps_its_sources_apart(search):
@@ -179,7 +185,7 @@ def test_a_seed_that_openalex_has_no_citations_for(search):
     code, _, graph = search(papers, [], base=having(listed=listed))
     assert code == 0 and reported(graph) == {"10.1000/two": SECOND}
     assert next(item for item in graph["papers"] if not item["seed"])["openalex_id"] == "W2"
-    assert graph["coverage"][0]["citing"] == {"collected": 1, "known": 1, "note": None}
+    assert graph["coverage"][0]["citing"] == {"collected": 1, "known": 1, "note": None, "matching": None}
     code, status, graph = search(papers, [], base=having(listed=listed, first_failed=True))
     assert code == 4 and [item["reason"] for item in status["incomplete_because"]] == ["provider_fallback"]
     assert graph["coverage"][0]["databases"] is None  # a database that failed cannot disagree

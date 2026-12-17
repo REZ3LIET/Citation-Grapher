@@ -8,7 +8,7 @@ from sqlalchemy import func, insert, select
 from sqlalchemy.exc import IntegrityError
 
 from .config import Settings
-from ..discovery.combine import citing_from_both
+from ..discovery.combine import citing, citing_from_both
 from ..discovery.scheduler import Candidate, in_order
 from ..discovery.versions import KnownPapers, merge_version
 from ..exports import export_run
@@ -657,8 +657,9 @@ class DiscoveryRunner:
                     )
                     # Seeds matter most, so both databases are asked about them. Elsewhere the second
                     # one, which is slow without a key, is only the backup.
-                    found, report = (citing_from_both(provider, *question) if parent.is_seed
-                                     else provider.forward(*question))
+                    found, report = (citing_from_both(provider, *question, expression, self.settings.matching_pages_per_seed)
+                                     if parent.is_seed else
+                                     citing(provider, *question, expression, self.settings.matching_pages_per_paper))
             except ProviderBudgetExceeded:
                 self._mark_incomplete(run, "run_request_budget", parent=parent.canonical_id,
                                       direction=direction)
@@ -1000,12 +1001,12 @@ class DiscoveryRunner:
         session.commit()
 
     def _look_up_venues(self, session, run: RunRecord, provider) -> None:
-        """Ask Semantic Scholar where the kept preprints were published later. OpenAlex often doesn't know."""
+        """Ask Semantic Scholar where the papers without a named venue were published. OpenAlex often doesn't know."""
         waiting: dict[str, tuple[PaperRecord, dict]] = {}
         for paper in session.scalars(select(PaperRecord).where(PaperRecord.run_id == run.id)):
             raw = loads(paper.raw_json, {})
-            kind = (raw.get("publication") or {}).get("kind") or ("preprint" if is_preprint_doi(paper.doi) else None)
-            if kind == "preprint" and not raw.get("venue_looked_up") and (paper.arxiv_id or paper.doi):
+            saved = raw.get("publication") or ({"venue": None} if is_preprint_doi(paper.doi) else None)
+            if saved and not saved["venue"] and not raw.get("venue_looked_up") and (paper.arxiv_id or paper.doi):
                 waiting[f"ARXIV:{paper.arxiv_id}" if paper.arxiv_id else f"DOI:{paper.doi}"] = (paper, raw)
         unanswered = 0
         for start in range(0, len(waiting), SEMANTIC_SCHOLAR_BATCH):
@@ -1013,7 +1014,7 @@ class DiscoveryRunner:
             try:
                 found = provider.semantic_scholar_papers(list(batch), lambda: self._consume_request(session, run))
             except Exception:  # the result is complete without it; the report says what is not known
-                unanswered += len(batch)
+                unanswered += sum(raw.get("publication", {}).get("kind") != "published" for _paper, raw in batch.values())
                 continue
             for identifier, (paper, raw) in batch.items():
                 answer = found.get(identifier) or {}

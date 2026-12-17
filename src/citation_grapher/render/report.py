@@ -210,7 +210,7 @@ def build_report(graph: dict) -> str:
     if settings["keywords_explained"]:
         lines.append(f"- Meaning: {md(settings['keywords_explained'])}")
     lines += [
-        f"- Years: {settings['from']} to {settings['to']}",
+        f"- Years: {settings['from']} to {settings['to']}, for the papers found. Seeds can be from any year",
         f"- Levels: {run['levels_done']} of {settings['level']} completed, direction: {settings['direction']}",
         f"- Checked {checked} papers; rejected {rejected} that do not match the keywords",
         f"- Data: {', '.join(graph['databases'])}",

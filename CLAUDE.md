@@ -38,7 +38,7 @@ uv venv && uv pip install -e '.[dev]'
 
 - Edges point citing → cited and come only from provider or bibliography evidence. Keywords never create edges.
 - Each candidate is checked against the keyword filter before it is admitted to a level, so rejected papers never use capacity or count toward a limit. Seeds are always kept. Papers with an abstract under `keyword_min_abstract_words` are kept as `unchecked`.
-- The year range is a hard filter at every level. Dropped papers are recorded as exclusions.
+- The year range is a hard filter at every level for the papers found, never for seeds or their versions. Dropped papers are recorded as exclusions.
 - Canonical ID precedence: normalized DOI > `openalex:` ID > arXiv DOI > `acl:` ID > conservative title, author and year match.
 - Versions are merged only with the same normalized title and a shared author, before they count toward a limit. Near matches are listed, never merged. The first version keeps its ID, and edges of every version go to it.
 - Every citation keeps the databases that report it (`Candidate.sources`, then `providers` in its provenance). A paper missing from a list that was cut off is no disagreement.

@@ -577,9 +577,10 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_argument("--seeds", nargs="+", required=True, metavar="SEED",
                      help="seeds file from `resolve --out`, or anything `resolve` accepts")
     sub.add_argument("--keywords", required=True, help="keyword filter, e.g. '(unlearning) AND (llm, language model)'")
-    sub.add_argument("--from", dest="year_from", type=int, required=True, metavar="YEAR")
+    sub.add_argument("--from", dest="year_from", type=int, required=True, metavar="YEAR",
+                     help="earliest year of the papers to find; seeds can be from any year")
     sub.add_argument("--to", dest="year_to", type=int, default=date.today().year, metavar="YEAR",
-                     help="default: this year")
+                     help="latest year of the papers to find (default: this year)")
     sub.add_argument("--level", type=int, choices=(1, 2, 3), default=1, help="citation steps from the seeds")
     sub.add_argument("--direction", choices=("both", "forward", "backward"), default="both",
                      help="forward = papers that cite the seeds, backward = papers the seeds cite")

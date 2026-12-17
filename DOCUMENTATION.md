@@ -231,8 +231,9 @@ Dropped papers are listed in `rejected.csv`.
 - **Maximum:** it saves time, so no further lookups are made once enough papers are found.
   The best papers of all answers so far are added, and the report says how many seeds
   were not completely looked up.
-- **Seeds** are always kept, but a seed outside the year range is not used. A run
-  fails only if no seed can be used.
+- **Seeds** are always kept. The keywords and years apply only to the papers found, so a
+  2024 seed can be used to find the papers of 2025 and 2026 that cite it. Only a seed that
+  is not found, or has no known year, is not used. A run fails only if no seed can be used.
 - **Last step:** citations between all kept papers are completed, and each paper is
   tagged with the keywords it mentions.
 

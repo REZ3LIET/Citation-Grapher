@@ -21,7 +21,7 @@ pipx install /path/to/Citation-Grapher
 
 **`level_paper_capacity`.** The run reached its maximum number of papers and stopped looking up citations to save time. The text says how many seeds were not completely looked up. Start a new run with a higher `--max-papers`, a narrower filter or fewer seeds. Answers of the same day are reused, so this is quick.
 
-**`insufficient_resolved_seeds`.** No seed could be used. Usually the year range leaves out the seeds; see `seed_problems`.
+**`insufficient_resolved_seeds`.** No seed could be used: the databases did not find it, or have no year for it. See `seed_problems`. (Runs of older versions also left out seeds outside the year range. Run the search again.)
 
 **"already being processed".** Another process is working on this run. Use `citation-grapher status`, or `citation-grapher stop` to end it. A stop takes effect after the current lookup.
 

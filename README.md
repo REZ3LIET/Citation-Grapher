@@ -66,7 +66,7 @@ Links and IDs can come from arXiv, DOI, OpenAlex or ACL Anthology. Lists can be 
 | Question | What it controls | Good first answer |
 |---|---|---|
 | **Keywords** | Which papers stay in the graph | One of the filters the agent suggests |
-| **Years** | The earliest and latest year | A range that includes your starting paper |
+| **Years** | The earliest and latest year of the papers to find. Your starting papers can be older or newer | The last few years |
 | **Level** | How many citation steps to follow, from 1 to 3 | 1. You can go deeper later |
 | **Paper limit** | When to pause and ask you before going on | 500 |
 

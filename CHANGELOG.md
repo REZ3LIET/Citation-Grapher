@@ -497,6 +497,19 @@ recognized; the code was then changed for the last one, which prints its title t
   says so, and that 13 found papers were left out.
 - The graph page was opened in light and dark.
 
+### Step 27 — Seeds from outside the years (2026-12-17)
+
+**Why:** a 2024 seed was not used in a search for papers of 2025 and 2026, although the papers that
+cite it are exactly what such a search is for.
+
+- The years limit only the papers found. Seeds are used whatever their year, and other versions of a
+  seed are merged into it whatever their year.
+- The skill suggests `--direction forward` when only papers newer than the seeds are wanted.
+- A seed without a known year is still not used, and is reported.
+
+**Tests:** 5 new in `test_coverage.py`. **Gate:** 385 passed. A live search from a 2024 seed for 2025 and
+2026, forward only, now keeps 282 papers besides the seed (130 of 2025, 152 of 2026). Before, it failed.
+
 ## simplify_search
 
 Goal of this branch:

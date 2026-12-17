@@ -258,6 +258,40 @@ def test_the_year_range_still_applies_to_each_version(search):
     assert ("W2", "W9") not in edges(graph)
 
 
+# An old seed with references and citing papers from before, in and after the years that are searched.
+OLD_SEED = [work("W1", "Unlearning seed", year=2024), work("W2", "Unlearning old reference", year=2021),
+            work("W3", "Unlearning same year", year=2024), work("W4", "Unlearning new", year=2025),
+            work("W5", "Unlearning newer", year=2026)]
+OLD_SEED_LINKS = [("W1", "W2"), ("W3", "W1"), ("W4", "W1"), ("W5", "W1"), ("W5", "W4")]
+
+
+@pytest.mark.parametrize("direction", ["forward", "both"])
+def test_a_seed_from_before_the_years_finds_the_papers_that_cite_it(search, direction):
+    code, status, graph = search(OLD_SEED, OLD_SEED_LINKS, "--from", "2025", "--direction", direction)
+    assert (code, status["state"], status["seed_problems"]) == (0, "completed", [])
+    assert names(graph) == {"W1", "W4", "W5"}  # the years still apply to every paper found
+    assert {("W4", "W1"), ("W5", "W1")} <= edges(graph)
+
+
+def test_a_seed_from_after_the_years_finds_the_papers_it_cites(search):
+    code, _, graph = search(OLD_SEED, OLD_SEED_LINKS, "--to", "2022")
+    assert code == 0 and names(graph) == {"W1", "W2"} and ("W1", "W2") in edges(graph)
+
+
+def test_another_version_of_an_old_seed_is_merged_whatever_its_year(search):
+    papers = [*OLD_SEED, work("W6", "Unlearning seed", year=2023), work("W7", "Unlearning next", year=2026)]
+    links = [*OLD_SEED_LINKS, ("W7", "W6"), ("W7", "W4")]
+    _, _, graph = search(papers, links, "--from", "2025", "--level", "3")
+    assert names(graph) == {"W1", "W4", "W5", "W7"}
+    assert ("W7", "W1") in edges(graph)
+
+
+def test_a_seed_without_a_year_is_reported(search):
+    code, status, _ = search([work("W1", "Unlearning seed", year=None)], [])
+    assert code == 1 and status["seed_problems"][0]["status"] == "missing_publication_year"
+    assert "publication year" in status["error"]
+
+
 def test_an_abstract_is_taken_from_a_version_that_matches(search):
     for other, expected in ((f"Unlearning. {FILLER}", "matched"), (OFF_TOPIC, "unchecked")):
         papers = [work("W1", "Unlearning one"), work("W2", "A study", abstract=None), work("W3", "A study", abstract=other)]

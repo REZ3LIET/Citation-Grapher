@@ -74,7 +74,7 @@ Tell the user which papers will be the seeds. If `columns_not_used` names a colu
 Skip any that the user already answered.
 
 1. **Keywords.** Read the seed titles and abstracts and offer two or three ready filters, from broad to narrow. The user can also write their own. Example: `(unlearning, attribution) AND ((llm, large language model) NOT (vlm, mllm))`. Commas mean "any of". Include spelling variants and abbreviations. Syntax: `references/keywords.md`.
-2. **Years.** Suggest a range that includes every seed (`seed_years`). A seed outside the range is not used.
+2. **Years.** The earliest and latest year of the papers to find. Seeds are always used, whatever their year (`seed_years`). If the user wants only papers newer than the seeds, suggest `--direction forward`: what the seeds cite is older and would be left out.
 3. **Level.** How many citation steps to follow: 1 (recommended first), 2 or 3. Each level is much larger than the one before, and a run can be expanded later.
 4. **Paper limit.** The number of relevant papers at which to pause and ask. Default 500; 0 never pauses. Papers that fail the keywords are not counted.
 

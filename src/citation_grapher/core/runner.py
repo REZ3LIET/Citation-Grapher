@@ -351,15 +351,7 @@ class DiscoveryRunner:
                     "reference_count": len(work.referenced_works),
                     "citing_paper_count": work.citation_count,
                 })
-            elif not config["min_year"] <= work.year <= config["max_year"]:
-                self._add_exclusion(run, "outside_year_range", seed, year=work.year)
-                result.update({
-                    "status": "excluded_by_year", "canonical_id": work.canonical_id,
-                    "resolution_method": work.resolution_method, "publication_year": work.year,
-                    "reference_count": len(work.referenced_works),
-                    "citing_paper_count": work.citation_count,
-                })
-            else:
+            else:  # the years limit the papers that are found, not the seeds
                 provider_name = (
                     "openalex" if work.openalex_id else
                     "acl_anthology" if work.canonical_id.startswith("acl:") else
@@ -398,7 +390,7 @@ class DiscoveryRunner:
         if len(set(resolved)) < 1:
             raise RunFailure(
                 "insufficient_resolved_seeds",
-                f"To run this program, the seed must be between {config['min_year']} and {config['max_year']}."
+                "None of the seeds could be found with a publication year.",
             )
         checkpoint.update({
             "seed_order": list(dict.fromkeys(resolved)),
@@ -610,7 +602,7 @@ class DiscoveryRunner:
                 same = known.find(found_work)
                 if same and same != found_work.canonical_id:
                     in_years = found_work.year is not None and config["min_year"] <= found_work.year <= config["max_year"]
-                    if in_years:
+                    if in_years or (same in stored and stored[same].is_seed):
                         if same in stored:
                             self._add_version(stored[same], found_work)
                         elif merge_version(candidates[same].work, found_work):

@@ -201,3 +201,14 @@ def test_semantic_scholar_is_asked_for_many_papers_at_once():
         return httpx.Response(200, json=[{"title": "A"}, None])
     client = OpenAlexClient("https://api.test", transport=httpx.MockTransport(handler))
     assert client.semantic_scholar_papers(["DOI:10.1/a", "ARXIV:1"], lambda: None) == {"DOI:10.1/a": {"title": "A"}}
+
+
+def test_a_maximum_that_abstracts_found_later_reach_is_reported(search):
+    # The lookup finds one paper that matches and two that wait for their abstracts. Only then are there too many.
+    papers = [SEED, work("W2", "Unlearning two"), bare("W3", arxiv="2401.00003"), bare("W4", arxiv="2401.00004")]
+    links = [(item, "W1") for item in ("W2", "W3", "W4")]
+    sources = world({"2401.00003": ("A study", RELEVANT), "2401.00004": ("A study", RELEVANT)})
+    code, status, _ = search(papers, links, "--max-papers", "3", "--pause-at", "0", base=sources)
+    assert (code, status["papers_kept"], status["papers_not_added"]) == (4, 3, 1)
+    [reason] = status["incomplete_because"]
+    assert reason["reason"] == "level_paper_capacity" and "1 papers that fit were not added" in reason["meaning"]

@@ -660,7 +660,20 @@ title only.
 - The grid no longer counts a seed as "not fully searched" if all papers that match the keywords were collected.
 
 **Gate:** 548 passed.
-**Still open:** a full live search with the new version. The free OpenAlex allowance of the day was used up.
+**Still open:** a full live search with the new version (done in Step 41).
+
+### Step 41 — Live check of steps 35 to 40 (2026-12-18)
+
+- The self-correction search (21 seeds, 2025 to 2026) found 979 matching papers instead of 388, and no paper of the
+  earlier search is missing. All papers that match the keywords were collected for *Self-Refine* (884 of 6,520 in
+  all) and *LLMs Cannot Self-Correct* (297 of 1,647). It reached the maximum of 1,000 papers.
+- The estimate said $0.018; the search cost $0.012, because answers from the day before were reused.
+- Fix: a maximum reached only after missing abstracts were found was not named in `incomplete_because`. It now is,
+  with the number of papers that fit but were not added.
+- The README example was searched again (360 papers instead of 281, all 686 citing papers collected), with new
+  numbers and pictures.
+
+**Tests:** a new test in `test_unchecked.py`. **Gate:** 549 passed.
 
 ## simplify_search
 

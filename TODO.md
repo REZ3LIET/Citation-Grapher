@@ -4,9 +4,6 @@ Items here are not available yet. Finished work is in `CHANGELOG.md`.
 
 ## Next up
 
-- [ ] Repeat two searches live with the version of changelog steps 35 to 40, when the
-  OpenAlex allowance is back: the self-correction search (compare matches, coverage and
-  the estimate) and the search in the README (numbers and pictures are from before).
 - [ ] Try `/citation-grapher` in real Claude Code sessions and adjust `SKILL.md`
   where the agent hesitates or skips a step.
 - [ ] Test the skill in Codex (`citation-grapher install --platform codex`), then in

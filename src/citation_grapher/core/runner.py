@@ -935,10 +935,16 @@ class DiscoveryRunner:
         if checkpoint.get("finalize_after_schedule"):
             checkpoint["force_finalize"] = checkpoint.pop("finalize_after_schedule")
         if checkpoint.get("force_finalize"):
+            not_added = max(0, len(ordered) - checkpoint.get("schedule_index", 0))
             coverage = loads(run.coverage_json, {})
-            coverage["unprocessed_candidates"] = max(
-                0, len(ordered) - checkpoint.get("schedule_index", 0)
-            )
+            already = any(item.get("reason") == "level_paper_capacity" and item.get("level") == depth
+                          for item in coverage.get("limitations", []))
+            if checkpoint["force_finalize"] == "partial_limit_reached" and not_added and not already:
+                # The lookups were all made, but more papers matched than the maximum leaves room for,
+                # for example after missing abstracts were found.
+                self._mark_incomplete(run, "level_paper_capacity", level=depth, limit=max_papers, papers_not_added=not_added)
+                coverage = loads(run.coverage_json, {})
+            coverage["unprocessed_candidates"] = not_added
             run.coverage_json = dumps(coverage)
             run.checkpoint_json = dumps(checkpoint)
             session.commit()

@@ -61,6 +61,9 @@ def _incomplete(limitations: list[dict]) -> list[dict]:
                 whose = "starting papers" if item["level"] == 1 else f"papers of level {item['level'] - 1}"
                 entry["meaning"] += (f" The search then stopped: the citations of {item['papers_not_searched']} of "
                                      f"{item['papers_to_search']} {whose} were not, or not completely, looked up.")
+            for item in (item for item in limitations if item.get("reason") == reason and item.get("papers_not_added")):
+                entry["meaning"] += (f" All lookups were made, but {item['papers_not_added']} papers that fit were not added."
+                                     " They are the least linked and least cited.")
         result.append(entry)
     return result
 

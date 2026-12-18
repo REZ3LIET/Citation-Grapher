@@ -12,10 +12,10 @@
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/graph-dark.png">
-  <img src="docs/images/graph-light.png" alt="An interactive citation graph of 281 papers around one orange seed paper, with a search box, keyword buttons and a sorted list of papers with their years and citation counts" width="900">
+  <img src="docs/images/graph-light.png" alt="An interactive citation graph of 360 papers around one orange seed paper, with a search box, keyword buttons and a sorted list of papers with their years and citation counts" width="900">
 </picture>
 
-<sub>A real result. One paper in, 548 papers checked, 281 in the graph, 2,671 citations mapped. The search took 14 seconds.</sub>
+<sub>A real result. One paper in, 717 papers checked, 360 in the graph, 3,485 citations mapped. The search took 32 seconds.</sub>
 
 </div>
 
@@ -103,13 +103,13 @@ Shortened and reworded, with the numbers from the graph pictured above.
 >
 > **You:** `(unlearning, attribution) AND ((llm, large language model) NOT (vlm, mllm))`, 2020 to 2026, level 1, limit 500.
 >
-> **Agent:** I checked 548 papers. The graph has 281: your starting paper and 280 others. The papers cited most within it are:
+> **Agent:** I checked 717 papers. The graph has 360: your starting paper and 359 others. The papers cited most within it are:
 >
-> 1. *Negative Preference Optimization* (2024), cited by 189 papers here
-> 2. *Rethinking machine unlearning for large language models* (2025), 150
-> 3. *The WMDP Benchmark* (2024), 147
+> 1. *Negative Preference Optimization* (2024), cited by 246 papers here
+> 2. *The WMDP Benchmark* (2024), 189
+> 3. *Rethinking machine unlearning for large language models* (2025), 187
 >
-> Two things to know: at least 688 papers cite yours, and I collected 517 of them. Also, 9 papers have no usable abstract, so they couldn't be checked against your keywords.
+> All 686 papers that cite yours were collected. One thing to know: 16 papers have no usable abstract, so they couldn't be checked against your keywords.
 >
 > **You:** Make a grid of privacy and copyright against benchmarks and attacks.
 >
@@ -117,10 +117,10 @@ Shortened and reworded, with the numbers from the graph pictured above.
 >
 > | | Benchmark | Attack |
 > |---|---|---|
-> | **Privacy** | 47 | 24 |
-> | **Copyright** | 34 | 13 |
+> | **Privacy** | 65 | 28 |
+> | **Copyright** | 41 | 15 |
 >
-> One more paper fits privacy and attack by its title, but your keywords left it out. Not all papers citing yours were collected, so a low number here doesn't prove that little exists.
+> A few more papers fit these cells by their titles, but your keywords left them out.
 >
 > **You:** How is *Offset Unlearning* connected to *Who's Harry Potter?*
 >

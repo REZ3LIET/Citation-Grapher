@@ -467,6 +467,10 @@ seed. `latest` names the run that commands use by default.
 - The list can be sorted, and shows each paper's year and both citation counts.
 - Choosing a paper shows its abstract, keywords, citations and the path to the
   nearest seed. The list beside the graph holds the same papers.
+- **Find common papers** highlights and lists the papers with a direct citation link
+  (citing or cited) to at least two seeds. If there are none, it finds the paper that
+  shares the most links with a seed and shows what those two have in common. It
+  follows the filters, and the page says which of the two cases it used.
 
 Paper text comes from outside sources. It is inserted as text only, and only http
 and https links can be opened.

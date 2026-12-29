@@ -132,8 +132,48 @@
     }
     return [];
   }
+  // --- common papers: those with a direct link to at least two seeds, or, when there are
+  // none, to a seed and to the paper that shares the most links with a seed
+  let common = null;
+  function findCommon() {
+    const shown = new Set([...visible, ...seeds].map((paper) => paper.id));
+    const linkedTo = (id) => new Set([...cites.get(id), ...citedBy.get(id)].filter((other) => shown.has(other)));
+    const seedLinks = new Map(seeds.map((seed) => [seed.id, linkedTo(seed.id)]));
+    const bySeeds = visible.filter((paper) => !paper.seed && seeds.filter((seed) => seedLinks.get(seed.id).has(paper.id)).length > 1);
+    if (bySeeds.length) {
+      const shared = new Set(bySeeds.map((paper) => paper.id));
+      return { compared: seeds.map((seed) => seed.id).filter((id) => [...seedLinks.get(id)].some((other) => shared.has(other))), shared: [...shared], bySeeds: true };
+    }
+    let best = { compared: [], shared: [], bySeeds: false };
+    for (const paper of visible) {
+      if (paper.seed) continue;
+      const links = linkedTo(paper.id);
+      for (const seed of seeds) {
+        const shared = [...links].filter((id) => !byId.get(id).seed && seedLinks.get(seed.id).has(id));
+        if (shared.length > best.shared.length) best = { compared: [seed.id, paper.id], shared, bySeeds: false };
+      }
+    }
+    return best;
+  }
+  function showCommon(on) {
+    common = on ? findCommon() : null;
+    $('common').setAttribute('aria-pressed', String(on));
+    selected = null; highlight(); renderPanel(); $('panel').scrollTop = 0;
+    if (on && common.shared.length) cy.fit(cy.nodes(':visible').not('.faded'), 40);
+  }
   function highlight() {
     cy.elements().removeClass('faded active picked');
+    if (!selected && common && common.shared.length) {
+      const compared = new Set(common.compared), shared = new Set(common.shared);
+      const between = cy.edges().filter((edge) => {
+        const ends = [edge.source().id(), edge.target().id()];
+        return ends.some((id) => compared.has(id)) && ends.some((id) => shared.has(id));
+      });
+      const nodes = cy.nodes('.paper').filter((node) => compared.has(node.id()) || shared.has(node.id()));
+      cy.elements().not('.heading').not(between).not(nodes).addClass('faded');
+      between.addClass('active');
+      nodes.filter((node) => compared.has(node.id())).addClass('picked');
+    }
     if (!selected) return;
     const node = cy.getElementById(selected), path = new Set(pathToSeed(selected));
     const active = node.connectedEdges().union(cy.edges().filter((edge) => path.has(edge.source().id()) && path.has(edge.target().id())));
@@ -158,6 +198,17 @@
   }
   function renderPanel() {
     const panel = $('panel');
+    if (!selected && common) {
+      const names = (ids) => sorted(ids.map((id) => byId.get(id))).map((paper) => item(paper, tag(paper)));
+      const why = common.bySeeds ? 'Each of these has a direct citation link to at least two of your seeds.'
+        : `${seeds.length > 1 ? 'No paper here is linked to two seeds. ' : ''}These are linked to both papers below: a seed, and the paper that shares the most links with it.`;
+      panel.replaceChildren(
+        el('h2', { textContent: `${plural(common.shared.length, 'paper')} in common` }),
+        el('p', { className: 'muted', textContent: common.shared.length ? why : 'No paper here shares a link with a seed. Try wider filters, or a graph with more levels.' }),
+        el('ol', {}, ...names(common.shared)),
+        ...(common.compared.length ? [el('h3', { textContent: `Compared (${common.compared.length})` }), el('ol', {}, ...names(common.compared))] : []));
+      return;
+    }
     if (!selected) {
       const shown = visible.slice(0, 300);
       panel.replaceChildren(
@@ -168,7 +219,7 @@
       return;
     }
     const paper = byId.get(selected), url = safeUrl(paper.url), path = pathToSeed(selected);
-    const back = el('button', { type: 'button', textContent: 'All papers' });
+    const back = el('button', { type: 'button', textContent: common ? 'Common papers' : 'All papers' });
     back.addEventListener('click', () => select(null));
     panel.replaceChildren(...[
       back, el('h2', { textContent: paper.title, style: 'margin-top:12px' }),
@@ -200,17 +251,19 @@
     const ids = new Set(visible.map((paper) => paper.id));
     cy.batch(() => cy.nodes('.paper').forEach((node) => { node.toggleClass('hidden', !ids.has(node.id()) && !byId.get(node.id()).seed); }));
     if (selected && !ids.has(selected) && !byId.get(selected).seed) selected = null;
+    if (common) common = findCommon();
     highlight(); renderPanel();
   }
   function reset() {
     $('search').value = ''; $('from').value = firstYear; $('to').value = lastYear; $('unchecked').checked = true; $('hide-known').checked = false; $('hide-preprints').checked = false;
     chosen.clear(); document.querySelectorAll('#chips button').forEach((chip) => chip.setAttribute('aria-pressed', 'false'));
-    selected = null; applyFilters(); fit();
+    showCommon(false); applyFilters(); fit();
   }
   $('filters').addEventListener('submit', (event) => event.preventDefault());
   $('filters').addEventListener('input', (event) => { if (event.target !== $('layout') && event.target !== $('sort')) applyFilters(); });
   $('layout').addEventListener('change', (event) => setLayout(event.target.value));
   $('sort').addEventListener('change', () => { visible = sorted(visible); if (selected) select(null); else renderPanel(); $('panel').scrollTop = 0; });
+  $('common').addEventListener('click', () => showCommon(!common));
   $('fit').addEventListener('click', fit);
   $('reset').addEventListener('click', reset);
   cy.on('tap', (event) => { if (event.target === cy) select(null); });

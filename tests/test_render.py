@@ -104,6 +104,11 @@ def test_hostile_paper_text_stays_data_in_the_page():
     assert json.loads(embedded)["papers"][0]["title"] == HOSTILE
 
 
+def test_page_has_the_common_papers_button():
+    page = build_html(hostile_graph())
+    assert page.count('id="common"') == 1 and "$('common').addEventListener('click'" in page
+
+
 def test_report_escapes_paper_text_and_lists_every_gap():
     report = build_report(hostile_graph())
     assert "\n# H" not in report and not re.search(r"(?<!\\)\]\(http", report) and not re.search(r"(?<!\\)<", report)

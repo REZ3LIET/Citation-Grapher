@@ -15,6 +15,18 @@ command-line tool, and answers questions from the saved graph. One self-containe
 Every step has the same gate as before: the full suite and the step's new tests
 must pass before the next step starts.
 
+### Common papers on the graph page (2026-12-29)
+
+**Why:** papers that several seeds share were only visible as a sort order. Finding
+them by picking papers by hand often found nothing.
+
+**Changed:** `graph.html` has a **Find common papers** button. It highlights and lists
+the papers directly linked to at least two seeds, or, if there are none, what a seed
+shares with its closest match. It follows the filters.
+
+**Tests:** new `test_page_has_the_common_papers_button`. The behavior was checked in a
+browser with small sample graphs: shared papers, separate seeds, one seed, nothing shared.
+
 ### Step 0 — Baseline (2026-12-16)
 
 | Check | Result |
